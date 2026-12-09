@@ -55,6 +55,7 @@ ERC20_ABI = json.loads("""[
     {"constant":true,"inputs":[{"name":"_owner","type":"address"}],"name":"balanceOf","outputs":[{"name":"balance","type":"uint256"}],"type":"function"},
     {"constant":true,"inputs":[],"name":"decimals","outputs":[{"name":"","type":"uint8"}],"type":"function"},
     {"constant":true,"inputs":[],"name":"symbol","outputs":[{"name":"","type":"string"}],"type":"function"},
+    {"constant":false,"inputs":[{"name":"_to","type":"address"},{"name":"_value","type":"uint256"}],"name":"transfer","outputs":[{"name":"","type":"bool"}],"type":"function"},
     {"constant":false,"inputs":[{"name":"_spender","type":"address"},{"name":"_value","type":"uint256"}],"name":"approve","outputs":[{"name":"","type":"bool"}],"type":"function"},
     {"constant":true,"inputs":[{"name":"_owner","type":"address"},{"name":"_spender","type":"address"}],"name":"allowance","outputs":[{"name":"","type":"uint256"}],"type":"function"},
     {"anonymous":false,"inputs":[{"indexed":true,"name":"from","type":"address"},{"indexed":true,"name":"to","type":"address"},{"indexed":false,"name":"value","type":"uint256"}],"name":"Transfer","type":"event"}
@@ -67,7 +68,7 @@ token_contract = w3.eth.contract(address=QUANT_CA, abi=ERC20_ABI)
 STRINGS = {
     "en": {
         "unauthorized": "⛔ <b>Access Denied</b>\n<i>Restricted to the verified AlfaQuant AI founder.</i>",
-        "paused_warn": "🛑 <b>Emergency Pause Active</b>\nResume operations in <b>Security &amp; Keys</b> before trading.",
+        "paused_warn": "🛑 <b>Emergency Pause Active</b>\nResume operations in <b>Security</b> before executing actions.",
         "welcome": (
             "⚡ <b>ALFAQUANT AI</b>  <code>BNB MAINNET</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -78,6 +79,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<i>Select a module below:</i>"
         ),
+        "btn_master": "🏦 Master Wallet",
         "btn_wallets": "👛 Wallets ({count}/1000)",
         "btn_trade": "⚡ Buy / Sell",
         "btn_intel": "🧠 Market Intel",
@@ -85,6 +87,48 @@ STRINGS = {
         "btn_security": "🔐 Security",
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Dashboard",
+        "master_menu": (
+            "🏦 <b>MASTER WALLET (#1)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Address:</b> <code>{master}</code>\n"
+            "• <b>BNB Balance:</b> <code>{bnb:.5f} BNB</code>\n"
+            "• <b>$QUANT Balance:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>View live balances or withdraw everything to your main wallet.</i>"
+        ),
+        "master_empty": (
+            "🏦 <b>MASTER WALLET (#1)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Status:</b> No wallets generated yet\n"
+            "• <b>BNB Balance:</b> <code>0.00000 BNB</code>\n"
+            "• <b>$QUANT Balance:</b> <code>0.00 $QUANT</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Generate wallets first to initialize Master Wallet #1.</i>"
+        ),
+        "btn_withdraw_main": "📤 Withdraw All to Main Wallet",
+        "ask_withdraw_addr": (
+            "📤 <b>Withdraw All to Main Wallet</b>\n"
+            "Send your destination main wallet address (<code>0x...</code>):"
+        ),
+        "confirm_withdraw": (
+            "🛡️ <b>CONFIRM FULL WITHDRAWAL</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>From Master:</b> <code>{master}</code>\n"
+            "• <b>To Main Wallet:</b> <code>{dest}</code>\n"
+            "• <b>$QUANT to Send:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "• <b>Est. BNB to Send:</b> <code>{est_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Transfers all available $QUANT and remaining BNB after gas.</i>"
+        ),
+        "btn_confirm_withdraw": "✅ Confirm Withdraw All",
+        "withdraw_done": (
+            "✅ <b>MASTER WITHDRAWAL COMPLETE</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Destination:</b> <code>{dest}</code>\n"
+            "• <b>$QUANT Sent:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "• <b>BNB Sent:</b> <code>{bnb:.5f} BNB</code>\n"
+            "• <b>Latest Tx:</b> {tx_link}"
+        ),
         "wallet_menu": (
             "👛 <b>MULTI-WALLET VAULT</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -110,37 +154,55 @@ STRINGS = {
         "trade_menu": (
             "⚡ <b>SELECTIVE EXECUTION ($QUANT)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Auto-Fund:</b> Splits BNB from Wallet #1 before buying\n"
-            "• <b>Selective Exit:</b> Sell from any subset of holders\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Choose an execution mode:</i>"
+            "• <b>Step 1:</b> Choose how many wallets to use\n"
+            "• <b>Step 2:</b> Pick which wallets to select\n"
+            "• <b>Step 3:</b> Enter USD amount (Buy) or % (Sell)\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
-        "btn_batch_buy": "🟢 Selective Buy",
-        "btn_batch_sell": "🔴 Selective Sell",
-        "ask_buy": (
-            "🟢 <b>Selective Multi-Wallet Buy</b>\n"
-            "Send: <code>&lt;wallets&gt; &lt;total_amount&gt;</code>\n\n"
-            "• BNB: <code>5 0.05</code> (0.05 BNB across 5 wallets)\n"
-            "• USD: <code>5 $15</code> ($15 worth of BNB across 5 wallets)"
+        "btn_batch_buy": "🟢 Buy $QUANT",
+        "btn_batch_sell": "🔴 Sell $QUANT",
+        "ask_wallet_count": (
+            "{icon} <b>Step 1 of 3 — How Many Wallets?</b>\n"
+            "Send the number of wallets to use (<code>1</code> to <code>1000</code>).\n"
+            "Example: <code>5</code>"
         ),
-        "ask_sell": (
-            "🔴 <b>Selective Multi-Wallet Sell</b>\n"
-            "Send: <code>&lt;wallets&gt; &lt;sell_percent&gt;</code>\n\n"
-            "• Example: <code>10 100</code> (sells 100% from 10 holding wallets)"
+        "pick_wallet_mode": (
+            "{icon} <b>Step 2 of 3 — Select Wallets</b>\n"
+            "Using <b>{count}</b> wallets. How do you want to choose them?"
+        ),
+        "btn_pick_first": "🔢 First {count}",
+        "btn_pick_random": "🎲 Random {count}",
+        "btn_pick_custom": "🎯 Custom IDs",
+        "ask_custom_ids": (
+            "🎯 <b>Enter Wallet Numbers</b>\n"
+            "Send up to <b>{count}</b> wallet IDs separated by commas.\n"
+            "Example: <code>1,2,4,7</code>"
+        ),
+        "ask_buy_usd": (
+            "🟢 <b>Step 3 of 3 — Total USD Amount</b>\n"
+            "• <b>Selected Wallets:</b> <code>{count}</code> ({mode_label})\n\n"
+            "Send the total <b>USD</b> amount to spend.\n"
+            "Example: <code>25</code> or <code>$25</code>"
+        ),
+        "ask_sell_pct": (
+            "🔴 <b>Step 3 of 3 — Sell Percentage</b>\n"
+            "• <b>Selected Wallets:</b> <code>{count}</code> ({mode_label})\n\n"
+            "Send the percentage of <code>$QUANT</code> to sell (<code>1</code> to <code>100</code>).\n"
+            "Example: <code>100</code>"
         ),
         "confirm_buy": (
             "🛡️ <b>CONFIRM BUY ORDER</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Wallets:</b> <code>{count}</code>\n"
-            "• <b>Total:</b> <code>{total_bnb:.5f} BNB</code> (~<code>${usd:.2f}</code>)\n"
-            "• <b>Per Wallet:</b> <code>{each_bnb:.5f} BNB</code>\n"
-            "• <b>Pacing:</b> Randomized delays\n"
+            "• <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
+            "• <b>Total Spend:</b> <code>${usd:.2f} USD</code>\n"
+            "• <b>Est. Total BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
+            "• <b>Est. Per Wallet:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
             "🛡️ <b>CONFIRM SELL ORDER</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Wallets:</b> Up to <code>{count}</code> holders\n"
+            "• <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
             "• <b>Sell Share:</b> <code>{pct}%</code> $QUANT per wallet\n"
             "• <b>Pacing:</b> Randomized delays\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -153,7 +215,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Success:</b> <code>{ok}/{total}</code>\n"
             "• <b>Skipped/Failed:</b> <code>{fail}</code>\n"
-            "• <b>Latest Tx:</b> <a href=\"https://bscscan.com/tx/{tx}\">View on BscScan</a>"
+            "• <b>Latest Tx:</b> {tx_link}"
         ),
         "intel_loading": "🧠 Pulling live <code>$QUANT</code> pool &amp; flow data...",
         "intel_report": (
@@ -200,6 +262,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<i>Bir modül seçin:</i>"
         ),
+        "btn_master": "🏦 Ana Cüzdan",
         "btn_wallets": "👛 Cüzdanlar ({count}/1000)",
         "btn_trade": "⚡ Alım / Satım",
         "btn_intel": "🧠 Piyasa Analizi",
@@ -207,6 +270,48 @@ STRINGS = {
         "btn_security": "🔐 Güvenlik",
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Ana Panel",
+        "master_menu": (
+            "🏦 <b>ANA CÜZDAN (#1)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Adres:</b> <code>{master}</code>\n"
+            "• <b>BNB Bakiye:</b> <code>{bnb:.5f} BNB</code>\n"
+            "• <b>$QUANT Bakiye:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Canlı bakiyeyi görün veya tümünü ana hesabınıza çekin.</i>"
+        ),
+        "master_empty": (
+            "🏦 <b>ANA CÜZDAN (#1)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Durum:</b> Henüz cüzdan oluşturulmadı\n"
+            "• <b>BNB Bakiye:</b> <code>0.00000 BNB</code>\n"
+            "• <b>$QUANT Bakiye:</b> <code>0.00 $QUANT</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Ana Cüzdan #1'i başlatmak için önce cüzdan oluşturun.</i>"
+        ),
+        "btn_withdraw_main": "📤 Tümünü Ana Hesaba Çek",
+        "ask_withdraw_addr": (
+            "📤 <b>Tümünü Ana Hesaba Çek</b>\n"
+            "Hedef ana cüzdan adresini gönderin (<code>0x...</code>):"
+        ),
+        "confirm_withdraw": (
+            "🛡️ <b>TÜMÜNÜ ÇEKME ONAYI</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Kaynak Cüzdan:</b> <code>{master}</code>\n"
+            "• <b>Hedef Cüzdan:</b> <code>{dest}</code>\n"
+            "• <b>Gönderilecek $QUANT:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "• <b>Tahmini BNB:</b> <code>{est_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Mevcut tüm $QUANT ve komisyon sonrası kalan BNB aktarılır.</i>"
+        ),
+        "btn_confirm_withdraw": "✅ Tümünü Çekmeyi Onayla",
+        "withdraw_done": (
+            "✅ <b>ANA CÜZDAN ÇEKİMİ TAMAMLANDI</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Hedef:</b> <code>{dest}</code>\n"
+            "• <b>Gönderilen $QUANT:</b> <code>{qbal:,.2f} $QUANT</code>\n"
+            "• <b>Gönderilen BNB:</b> <code>{bnb:.5f} BNB</code>\n"
+            "• <b>Son İşlem:</b> {tx_link}"
+        ),
         "wallet_menu": (
             "👛 <b>ÇOKLU CÜZDAN KASASI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -232,37 +337,55 @@ STRINGS = {
         "trade_menu": (
             "⚡ <b>SEÇİMLİ İŞLEM ($QUANT)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Oto-Fonlama:</b> Alım öncesi #1'den BNB böler\n"
-            "• <b>Seçimli Satış:</b> Seçili cüzdanlardan satış yapar\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>İşlem türü seçin:</i>"
+            "• <b>1. Adım:</b> Kaç cüzdan kullanılacağını girin\n"
+            "• <b>2. Adım:</b> Cüzdan seçim yöntemini seçin\n"
+            "• <b>3. Adım:</b> USD tutarı (Al) veya % (Sat) girin\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
-        "btn_batch_buy": "🟢 Seçimli Al",
-        "btn_batch_sell": "🔴 Seçimli Sat",
-        "ask_buy": (
-            "🟢 <b>Seçimli Çoklu Alım</b>\n"
-            "Gönderin: <code>&lt;cüzdan&gt; &lt;toplam&gt;</code>\n\n"
-            "• BNB: <code>5 0.05</code> (5 cüzdana 0.05 BNB)\n"
-            "• USD: <code>5 $15</code> (5 cüzdana 15$ karşılığı BNB)"
+        "btn_batch_buy": "🟢 $QUANT Al",
+        "btn_batch_sell": "🔴 $QUANT Sat",
+        "ask_wallet_count": (
+            "{icon} <b>1/3 Adım — Kaç Cüzdan Kullanılacak?</b>\n"
+            "Kullanılacak cüzdan sayısını girin (<code>1</code> - <code>1000</code>).\n"
+            "Örnek: <code>5</code>"
         ),
-        "ask_sell": (
-            "🔴 <b>Seçimli Çoklu Satış</b>\n"
-            "Gönderin: <code>&lt;cüzdan&gt; &lt;yüzde&gt;</code>\n\n"
-            "• Örnek: <code>10 100</code> (10 bakiyeli cüzdandan %100 satış)"
+        "pick_wallet_mode": (
+            "{icon} <b>2/3 Adım — Cüzdan Seçimi</b>\n"
+            "<b>{count}</b> cüzdan kullanılacak. Nasıl seçilsin?"
+        ),
+        "btn_pick_first": "🔢 İlk {count}",
+        "btn_pick_random": "🎲 Rastgele {count}",
+        "btn_pick_custom": "🎯 Özel ID'ler",
+        "ask_custom_ids": (
+            "🎯 <b>Cüzdan Numaralarını Girin</b>\n"
+            "En fazla <b>{count}</b> cüzdan ID'sini virgülle ayırarak yazın.\n"
+            "Örnek: <code>1,2,4,7</code>"
+        ),
+        "ask_buy_usd": (
+            "🟢 <b>3/3 Adım — Toplam USD Tutarı</b>\n"
+            "• <b>Seçilen Cüzdan:</b> <code>{count}</code> ({mode_label})\n\n"
+            "Harcamak istediğiniz toplam <b>USD</b> tutarını yazın.\n"
+            "Örnek: <code>25</code> veya <code>$25</code>"
+        ),
+        "ask_sell_pct": (
+            "🔴 <b>3/3 Adım — Satış Yüzdesi</b>\n"
+            "• <b>Seçilen Cüzdan:</b> <code>{count}</code> ({mode_label})\n\n"
+            "Satılacak <code>$QUANT</code> yüzdesini girin (<code>1</code> - <code>100</code>).\n"
+            "Örnek: <code>100</code>"
         ),
         "confirm_buy": (
             "🛡️ <b>ALIM ONAYI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Cüzdan:</b> <code>{count}</code>\n"
-            "• <b>Toplam:</b> <code>{total_bnb:.5f} BNB</code> (~<code>${usd:.2f}</code>)\n"
-            "• <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code>\n"
-            "• <b>Hız:</b> Rastgele gecikmeli\n"
+            "• <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
+            "• <b>Toplam Tutar:</b> <code>${usd:.2f} USD</code>\n"
+            "• <b>Tahmini Toplam BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
+            "• <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
             "🛡️ <b>SATIŞ ONAYI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Cüzdan:</b> En fazla <code>{count}</code> bakiyeli cüzdan\n"
+            "• <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
             "• <b>Satış Oranı:</b> Cüzdan başı <code>%{pct}</code> $QUANT\n"
             "• <b>Hız:</b> Rastgele gecikmeli\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -275,7 +398,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Başarılı:</b> <code>{ok}/{total}</code>\n"
             "• <b>Atlanan/Hata:</b> <code>{fail}</code>\n"
-            "• <b>Son İşlem:</b> <a href=\"https://bscscan.com/tx/{tx}\">BscScan'de Gör</a>"
+            "• <b>Son İşlem:</b> {tx_link}"
         ),
         "intel_loading": "🧠 Canlı <code>$QUANT</code> likidite ve işlem verileri çekiliyor...",
         "intel_report": (
@@ -408,12 +531,54 @@ def is_founder(update: Update) -> bool:
     return bool(user and OWNER_ID != 0 and user.id == OWNER_ID)
 
 
+def format_tx_link(tx_hash: str) -> str:
+    if not tx_hash:
+        return "<code>N/A</code>"
+    norm = tx_hash if tx_hash.startswith("0x") else f"0x{tx_hash}"
+    label = "BscScan'de Gör" if get_setting("lang", "en") == "tr" else "View on BscScan"
+    return f'<a href="https://bscscan.com/tx/{norm}">{label}</a>'
+
+
+def resolve_selected_wallets(draft: dict, holding_only: bool = False):
+    all_wallets = get_wallets(limit=1000)
+    count = draft.get("count", 1)
+    mode = draft.get("mode", "first")
+    custom_ids = draft.get("custom_ids", [])
+
+    if holding_only:
+        pool = []
+        for wid, addr, pk in all_wallets:
+            try:
+                if token_contract.functions.balanceOf(addr).call() > 0:
+                    pool.append((wid, addr, pk))
+            except Exception:
+                pass
+    else:
+        if len(all_wallets) < count:
+            generate_wallets(count - len(all_wallets))
+            all_wallets = get_wallets(limit=1000)
+        pool = all_wallets
+
+    if mode == "custom" and custom_ids:
+        id_set = set(custom_ids)
+        picked = [w for w in pool if w[0] in id_set][:count]
+        return picked if picked else pool[:count]
+    if mode == "random":
+        if len(pool) <= count:
+            return pool
+        return random.sample(pool, count)
+    return pool[:count]
+
+
 # ================= KEYBOARDS =================
 def main_menu_kb() -> InlineKeyboardMarkup:
     count = get_wallet_count()
     mon = get_setting("monitor", "ON")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("btn_wallets").format(count=count), callback_data="menu_wallets")],
+        [
+            InlineKeyboardButton(t("btn_master"), callback_data="menu_master"),
+            InlineKeyboardButton(t("btn_wallets").format(count=count), callback_data="menu_wallets"),
+        ],
         [
             InlineKeyboardButton(t("btn_trade"), callback_data="menu_trade"),
             InlineKeyboardButton(t("btn_intel"), callback_data="menu_intel"),
@@ -423,6 +588,23 @@ def main_menu_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(t("btn_lang"), callback_data="toggle_lang"),
         ],
         [InlineKeyboardButton(t("btn_security"), callback_data="menu_security")],
+    ])
+
+
+def master_menu_kb(has_wallet: bool = True) -> InlineKeyboardMarkup:
+    rows = []
+    if has_wallet:
+        rows.append([InlineKeyboardButton(t("btn_withdraw_main"), callback_data="ask_withdraw_main")])
+    rows.append([InlineKeyboardButton(t("btn_back"), callback_data="main_menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def confirm_withdraw_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(t("btn_confirm_withdraw"), callback_data="confirm_withdraw_main"),
+            InlineKeyboardButton(t("btn_cancel"), callback_data="menu_master"),
+        ]
     ])
 
 
@@ -444,10 +626,21 @@ def wallet_menu_kb() -> InlineKeyboardMarkup:
 def trade_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(t("btn_batch_buy"), callback_data="ask_buy"),
-            InlineKeyboardButton(t("btn_batch_sell"), callback_data="ask_sell"),
+            InlineKeyboardButton(t("btn_batch_buy"), callback_data="start_buy_flow"),
+            InlineKeyboardButton(t("btn_batch_sell"), callback_data="start_sell_flow"),
         ],
         [InlineKeyboardButton(t("btn_back"), callback_data="main_menu")],
+    ])
+
+
+def wallet_mode_kb(count: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(t("btn_pick_first").format(count=count), callback_data="pick_mode_first"),
+            InlineKeyboardButton(t("btn_pick_random").format(count=count), callback_data="pick_mode_random"),
+        ],
+        [InlineKeyboardButton(t("btn_pick_custom"), callback_data="pick_mode_custom")],
+        [InlineKeyboardButton(t("btn_cancel"), callback_data="menu_trade")],
     ])
 
 
@@ -484,6 +677,19 @@ async def get_bnb_usd_price() -> float:
     return 600.0
 
 
+def get_master_balances():
+    wallets = get_wallets(limit=1)
+    if not wallets:
+        return None, 0.0, 0, 0.0, 18
+    master_id, master_addr, master_pk = wallets[0]
+    bnb_wei = w3.eth.get_balance(master_addr)
+    bnb_float = float(w3.from_wei(bnb_wei, "ether"))
+    decimals = token_contract.functions.decimals().call()
+    q_raw = token_contract.functions.balanceOf(master_addr).call()
+    q_float = q_raw / (10 ** decimals)
+    return (master_id, master_addr, master_pk), bnb_float, q_raw, q_float, decimals
+
+
 def send_bnb_tx(priv_key: str, to_addr: str, amount_wei: int, nonce: int = None) -> str:
     acct = Account.from_key(priv_key)
     if nonce is None:
@@ -497,6 +703,24 @@ def send_bnb_tx(priv_key: str, to_addr: str, amount_wei: int, nonce: int = None)
         "gas": 21000,
         "gasPrice": gas_price,
     }
+    signed = w3.eth.account.sign_transaction(tx, priv_key)
+    return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+
+
+def transfer_quant_tx(priv_key: str, to_addr: str, amount_raw: int, nonce: int = None) -> str:
+    acct = Account.from_key(priv_key)
+    if nonce is None:
+        nonce = w3.eth.get_transaction_count(acct.address, "pending")
+    gas_price = w3.eth.gas_price
+    tx = token_contract.functions.transfer(
+        Web3.to_checksum_address(to_addr), amount_raw
+    ).build_transaction({
+        "chainId": 56,
+        "from": acct.address,
+        "gas": 90000,
+        "gasPrice": gas_price,
+        "nonce": nonce,
+    })
     signed = w3.eth.account.sign_transaction(tx, priv_key)
     return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
 
@@ -682,20 +906,55 @@ def render_welcome() -> str:
     )
 
 
+def render_master_text() -> tuple[str, bool]:
+    master, bnb_bal, _, q_bal, _ = get_master_balances()
+    if not master:
+        return t("master_empty"), False
+    return (
+        t("master_menu").format(
+            master=master[1],
+            bnb=bnb_bal,
+            qbal=q_bal,
+        ),
+        True,
+    )
+
+
 def render_wallets_text() -> str:
-    wallets = get_wallets(limit=1)
-    master_addr = wallets[0][1] if wallets else "None"
-    bnb_bal, q_bal = 0.0, 0.0
-    if wallets:
-        try:
-            bnb_bal = float(w3.from_wei(w3.eth.get_balance(wallets[0][1]), "ether"))
-            dec = token_contract.functions.decimals().call()
-            q_bal = token_contract.functions.balanceOf(wallets[0][1]).call() / (10 ** dec)
-        except Exception:
-            pass
+    master, bnb_bal, _, q_bal, _ = get_master_balances()
+    master_addr = master[1] if master else "None"
     return t("wallet_menu").format(
         count=get_wallet_count(), master=master_addr, bnb=bnb_bal, qbal=q_bal
     )
+
+
+def describe_selection_mode(draft: dict) -> str:
+    mode = draft.get("mode", "first")
+    count = draft.get("count", 1)
+    tr = get_setting("lang", "en") == "tr"
+    if mode == "random":
+        return f"Rastgele {count}" if tr else f"Random {count}"
+    if mode == "custom":
+        ids = ",".join(str(x) for x in draft.get("custom_ids", []))
+        return f"ID: {ids}" if ids else ("Özel ID'ler" if tr else "Custom IDs")
+    return f"İlk {count}" if tr else f"First {count}"
+
+
+async def prompt_step3_amount(query_or_msg, context: ContextTypes.DEFAULT_TYPE, is_callback: bool = False):
+    draft = context.user_data.get("trade_draft") or {}
+    side = draft.get("side", "BUY")
+    count = draft.get("count", 1)
+    mode_label = describe_selection_mode(draft)
+    if side == "BUY":
+        context.user_data["state"] = "BUY_STEP3_USD"
+        text = t("ask_buy_usd").format(count=count, mode_label=mode_label)
+    else:
+        context.user_data["state"] = "SELL_STEP3_PCT"
+        text = t("ask_sell_pct").format(count=count, mode_label=mode_label)
+    if is_callback:
+        await query_or_msg.edit_message_text(text, parse_mode="HTML")
+    else:
+        await query_or_msg.reply_text(text, parse_mode="HTML")
 
 
 # ================= COMMAND & CALLBACK HANDLERS =================
@@ -762,6 +1021,77 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.clear()
         await query.edit_message_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
 
+    elif data == "menu_master":
+        context.user_data.clear()
+        text, has_wallet = render_master_text()
+        await query.edit_message_text(text, reply_markup=master_menu_kb(has_wallet), parse_mode="HTML")
+
+    elif data == "ask_withdraw_main":
+        if get_setting("paused", "ACTIVE") != "ACTIVE":
+            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            return
+        master, _, _, _, _ = get_master_balances()
+        if not master:
+            await query.edit_message_text(t("master_empty"), reply_markup=master_menu_kb(False), parse_mode="HTML")
+            return
+        context.user_data["state"] = "WITHDRAW_MAIN_ADDR"
+        await query.edit_message_text(t("ask_withdraw_addr"), parse_mode="HTML")
+
+    elif data == "confirm_withdraw_main":
+        if get_setting("paused", "ACTIVE") != "ACTIVE":
+            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            return
+        pending = context.user_data.pop("pending_withdraw", None)
+        master, _, q_raw, _, decimals = get_master_balances()
+        if not pending or not master:
+            text, has_wallet = render_master_text()
+            await query.edit_message_text(text, reply_markup=master_menu_kb(has_wallet), parse_mode="HTML")
+            return
+
+        dest = pending["dest"]
+        master_addr, master_pk = master[1], master[2]
+        await query.edit_message_text("⏳ Withdrawing Master Wallet funds to main wallet...", parse_mode="HTML")
+
+        nonce = w3.eth.get_transaction_count(master_addr, "pending")
+        sent_q_float = 0.0
+        sent_bnb_float = 0.0
+        last_tx = ""
+
+        try:
+            if q_raw > 0:
+                tx_q = transfer_quant_tx(master_pk, dest, q_raw, nonce=nonce)
+                last_tx = tx_q
+                sent_q_float = q_raw / (10 ** decimals)
+                nonce += 1
+                await asyncio.sleep(1.5)
+        except Exception as e:
+            logger.error(f"Master QUANT withdraw error: {e}")
+
+        try:
+            gas_price = w3.eth.gas_price
+            gas_reserve = 21000 * gas_price * 2
+            cur_bnb_wei = w3.eth.get_balance(master_addr)
+            sendable_wei = cur_bnb_wei - gas_reserve
+            if sendable_wei > 0:
+                tx_b = send_bnb_tx(master_pk, dest, sendable_wei, nonce=nonce)
+                last_tx = tx_b
+                sent_bnb_float = float(w3.from_wei(sendable_wei, "ether"))
+        except Exception as e:
+            logger.error(f"Master BNB withdraw error: {e}")
+
+        done_msg = t("withdraw_done").format(
+            dest=dest,
+            qbal=sent_q_float,
+            bnb=sent_bnb_float,
+            tx_link=format_tx_link(last_tx),
+        )
+        await query.message.reply_text(
+            done_msg,
+            reply_markup=master_menu_kb(True),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+
     elif data == "toggle_lang":
         cur = get_setting("lang", "en")
         set_setting("lang", "tr" if cur == "en" else "en")
@@ -819,13 +1149,33 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await query.edit_message_text(t("trade_menu"), reply_markup=trade_menu_kb(), parse_mode="HTML")
 
-    elif data == "ask_buy":
-        context.user_data["state"] = "SELECTIVE_BUY"
-        await query.edit_message_text(t("ask_buy"), parse_mode="HTML")
+    elif data in ("start_buy_flow", "start_sell_flow"):
+        if get_setting("paused", "ACTIVE") != "ACTIVE":
+            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            return
+        side = "BUY" if data == "start_buy_flow" else "SELL"
+        context.user_data["trade_draft"] = {"side": side}
+        context.user_data["state"] = "TRADE_STEP1_COUNT"
+        icon = "🟢" if side == "BUY" else "🔴"
+        await query.edit_message_text(t("ask_wallet_count").format(icon=icon), parse_mode="HTML")
 
-    elif data == "ask_sell":
-        context.user_data["state"] = "SELECTIVE_SELL"
-        await query.edit_message_text(t("ask_sell"), parse_mode="HTML")
+    elif data in ("pick_mode_first", "pick_mode_random", "pick_mode_custom"):
+        draft = context.user_data.get("trade_draft") or {}
+        side = draft.get("side", "BUY")
+        count = draft.get("count", 1)
+        if data == "pick_mode_first":
+            draft["mode"] = "first"
+            context.user_data["trade_draft"] = draft
+            await prompt_step3_amount(query, context, is_callback=True)
+        elif data == "pick_mode_random":
+            draft["mode"] = "random"
+            context.user_data["trade_draft"] = draft
+            await prompt_step3_amount(query, context, is_callback=True)
+        else:
+            draft["mode"] = "custom"
+            context.user_data["trade_draft"] = draft
+            context.user_data["state"] = "TRADE_STEP2_CUSTOM_IDS"
+            await query.edit_message_text(t("ask_custom_ids").format(count=count, side=side), parse_mode="HTML")
 
     elif data == "confirm_exec":
         if get_setting("paused", "ACTIVE") != "ACTIVE":
@@ -837,21 +1187,21 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if pending["type"] == "BUY":
-            count = pending["count"]
             each_bnb = pending["each_bnb"]
-            all_wallets = get_wallets(limit=1000)
-            if len(all_wallets) < count:
-                generate_wallets(count - len(all_wallets))
-                all_wallets = get_wallets(limit=1000)
-
+            targets = resolve_selected_wallets(pending, holding_only=False)
+            if not targets:
+                await query.edit_message_text("⚠️ No wallets available.", reply_markup=trade_menu_kb())
+                return
+            all_wallets = get_wallets(limit=1)
             master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
-            targets = all_wallets[:count]
             await query.edit_message_text(t("exec_start").format(count=len(targets)), parse_mode="HTML")
 
             gas_buffer = w3.to_wei(Decimal("0.0012"), "ether")
             each_wei = w3.to_wei(Decimal(str(round(each_bnb, 8))), "ether")
             nonce = w3.eth.get_transaction_count(master_addr, "pending")
-            for _, addr, _ in targets[1:]:
+            for _, addr, _ in targets:
+                if addr.lower() == master_addr.lower():
+                    continue
                 try:
                     cur_bal = w3.eth.get_balance(addr)
                     needed = (each_wei + gas_buffer) - cur_bal
@@ -868,55 +1218,36 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ok, fail, last_tx = 0, 0, ""
             for _, _, pk in targets:
                 try:
-                    tx_h = swap_bnb_for_quant(pk, each_bnb)
-                    last_tx = tx_h if tx_h.startswith("0x") else f"0x{tx_h}"
+                    last_tx = swap_bnb_for_quant(pk, each_bnb)
                     ok += 1
                     await asyncio.sleep(random.uniform(0.9, 2.4))
                 except Exception as e:
                     fail += 1
                     logger.error(f"Selective buy error: {e}")
 
-            done_text = t("exec_done").format(ok=ok, total=len(targets), fail=fail, tx=last_tx or "0x0")
-            if not last_tx:
-                done_text = done_text.replace('<a href="https://bscscan.com/tx/0x0">View on BscScan</a>', "<code>N/A</code>").replace('<a href="https://bscscan.com/tx/0x0">BscScan\'de Gör</a>', "<code>N/A</code>")
             await query.message.reply_text(
-                done_text,
+                t("exec_done").format(ok=ok, total=len(targets), fail=fail, tx_link=format_tx_link(last_tx)),
                 reply_markup=main_menu_kb(),
                 parse_mode="HTML",
                 disable_web_page_preview=True,
             )
 
         elif pending["type"] == "SELL":
-            count = pending["count"]
             pct = pending["pct"]
-            all_wallets = get_wallets(limit=1000)
-            holding = []
-            for wid, addr, pk in all_wallets:
-                try:
-                    if token_contract.functions.balanceOf(addr).call() > 0:
-                        holding.append((wid, addr, pk))
-                        if len(holding) >= count:
-                            break
-                except Exception:
-                    pass
-
+            holding = resolve_selected_wallets(pending, holding_only=True)
             await query.edit_message_text(t("exec_start").format(count=len(holding)), parse_mode="HTML")
             ok, fail, last_tx = 0, 0, ""
             for _, _, pk in holding:
                 try:
-                    tx_h = swap_quant_for_bnb(pk, pct)
-                    last_tx = tx_h if tx_h.startswith("0x") else f"0x{tx_h}"
+                    last_tx = swap_quant_for_bnb(pk, pct)
                     ok += 1
                     await asyncio.sleep(random.uniform(0.9, 2.4))
                 except Exception as e:
                     fail += 1
                     logger.error(f"Selective sell error: {e}")
 
-            done_text = t("exec_done").format(ok=ok, total=len(holding), fail=fail, tx=last_tx or "0x0")
-            if not last_tx:
-                done_text = done_text.replace('<a href="https://bscscan.com/tx/0x0">View on BscScan</a>', "<code>N/A</code>").replace('<a href="https://bscscan.com/tx/0x0">BscScan\'de Gör</a>', "<code>N/A</code>")
             await query.message.reply_text(
-                done_text,
+                t("exec_done").format(ok=ok, total=len(holding), fail=fail, tx_link=format_tx_link(last_tx)),
                 reply_markup=main_menu_kb(),
                 parse_mode="HTML",
                 disable_web_page_preview=True,
@@ -960,11 +1291,117 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state = context.user_data.get("state")
     if not state:
         return
-    parts = update.message.text.strip().split()
+    raw_text = update.message.text.strip()
+    parts = raw_text.split()
     context.user_data.pop("state", None)
 
     try:
-        if state == "DISPERSE" and len(parts) == 2:
+        if state == "WITHDRAW_MAIN_ADDR":
+            if not Web3.is_address(raw_text):
+                await update.message.reply_text(
+                    "⚠️ Invalid BSC address. Tap <b>Master Wallet</b> and try again.",
+                    reply_markup=master_menu_kb(True),
+                    parse_mode="HTML",
+                )
+                return
+            dest = Web3.to_checksum_address(raw_text)
+            master, bnb_bal, _, q_bal, _ = get_master_balances()
+            if not master:
+                await update.message.reply_text(t("master_empty"), reply_markup=master_menu_kb(False), parse_mode="HTML")
+                return
+            gas_cost_bnb = float(w3.from_wei(21000 * w3.eth.gas_price * 2, "ether"))
+            est_bnb = max(0.0, bnb_bal - gas_cost_bnb)
+            context.user_data["pending_withdraw"] = {"dest": dest}
+            msg = t("confirm_withdraw").format(
+                master=master[1],
+                dest=dest,
+                qbal=q_bal,
+                est_bnb=est_bnb,
+            )
+            await update.message.reply_text(msg, reply_markup=confirm_withdraw_kb(), parse_mode="HTML")
+
+        elif state == "TRADE_STEP1_COUNT":
+            count = max(1, min(MAX_WALLETS, int(raw_text)))
+            draft = context.user_data.get("trade_draft") or {"side": "BUY"}
+            draft["count"] = count
+            context.user_data["trade_draft"] = draft
+            icon = "🟢" if draft.get("side") == "BUY" else "🔴"
+            await update.message.reply_text(
+                t("pick_wallet_mode").format(icon=icon, count=count),
+                reply_markup=wallet_mode_kb(count),
+                parse_mode="HTML",
+            )
+
+        elif state == "TRADE_STEP2_CUSTOM_IDS":
+            draft = context.user_data.get("trade_draft") or {}
+            max_cnt = draft.get("count", 1)
+            ids = []
+            for token in raw_text.replace(";", ",").split(","):
+                tok = token.strip()
+                if tok.isdigit():
+                    val = int(tok)
+                    if val >= 1 and val not in ids:
+                        ids.append(val)
+            if not ids:
+                context.user_data["state"] = "TRADE_STEP2_CUSTOM_IDS"
+                await update.message.reply_text(
+                    "⚠️ Enter valid wallet numbers like <code>1,2,3</code>.",
+                    parse_mode="HTML",
+                )
+                return
+            ids = ids[:max_cnt]
+            draft["custom_ids"] = ids
+            draft["count"] = len(ids)
+            context.user_data["trade_draft"] = draft
+            await prompt_step3_amount(update.message, context, is_callback=False)
+
+        elif state == "BUY_STEP3_USD":
+            draft = context.user_data.pop("trade_draft", None) or {}
+            count = draft.get("count", 1)
+            usd_clean = raw_text.replace("$", "").replace(",", "").strip()
+            usd_total = float(usd_clean)
+            if usd_total <= 0:
+                raise ValueError("Non-positive USD")
+            bnb_usd = await get_bnb_usd_price()
+            total_bnb = usd_total / bnb_usd
+            each_bnb = total_bnb / count
+            each_usd = usd_total / count
+            mode_label = describe_selection_mode(draft)
+            context.user_data["pending_trade"] = {
+                "type": "BUY",
+                "count": count,
+                "mode": draft.get("mode", "first"),
+                "custom_ids": draft.get("custom_ids", []),
+                "total_bnb": total_bnb,
+                "each_bnb": each_bnb,
+            }
+            msg = t("confirm_buy").format(
+                count=count,
+                mode_label=mode_label,
+                usd=usd_total,
+                total_bnb=total_bnb,
+                each_bnb=each_bnb,
+                each_usd=each_usd,
+            )
+            await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
+
+        elif state == "SELL_STEP3_PCT":
+            draft = context.user_data.pop("trade_draft", None) or {}
+            count = draft.get("count", 1)
+            pct_clean = raw_text.replace("%", "").strip()
+            pct = max(1, min(100, int(float(pct_clean))))
+            mode_label = describe_selection_mode(draft)
+            context.user_data["pending_trade"] = {
+                "type": "SELL",
+                "count": count,
+                "mode": draft.get("mode", "first"),
+                "custom_ids": draft.get("custom_ids", []),
+                "pct": pct,
+            }
+            msg = t("confirm_sell").format(count=count, mode_label=mode_label, pct=pct)
+            await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
+
+        elif state == "DISPERSE" and len(parts) == 2:
             bnb_each = float(parts[0])
             count = int(parts[1])
             wallets = get_wallets(limit=count + 1)
@@ -989,43 +1426,10 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML",
             )
 
-        elif state == "SELECTIVE_BUY" and len(parts) == 2:
-            count = max(1, min(MAX_WALLETS, int(parts[0])))
-            raw_amt = parts[1].strip()
-            bnb_usd = await get_bnb_usd_price()
-            if raw_amt.startswith("$"):
-                usd_total = float(raw_amt[1:])
-                total_bnb = usd_total / bnb_usd
-            else:
-                total_bnb = float(raw_amt)
-                usd_total = total_bnb * bnb_usd
-            each_bnb = total_bnb / count
-            context.user_data["pending_trade"] = {
-                "type": "BUY",
-                "count": count,
-                "total_bnb": total_bnb,
-                "each_bnb": each_bnb,
-            }
-            msg = t("confirm_buy").format(
-                count=count, total_bnb=total_bnb, usd=usd_total, each_bnb=each_bnb
-            )
-            await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
-
-        elif state == "SELECTIVE_SELL" and len(parts) == 2:
-            count = max(1, min(MAX_WALLETS, int(parts[0])))
-            pct = max(1, min(100, int(parts[1])))
-            context.user_data["pending_trade"] = {
-                "type": "SELL",
-                "count": count,
-                "pct": pct,
-            }
-            msg = t("confirm_sell").format(count=count, pct=pct)
-            await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
-
         else:
             await update.message.reply_text("⚠️ Invalid format. Tap a button in the menu to try again.")
     except ValueError:
-        await update.message.reply_text("⚠️ Please enter valid numbers (for example: <code>5 0.05</code>).", parse_mode="HTML")
+        await update.message.reply_text("⚠️ Please enter a valid number (for example: <code>25</code>).", parse_mode="HTML")
 
 
 def ensure_event_loop():
