@@ -53,7 +53,7 @@ CHAIN_ID = 56
 WBNB_ADDRESS = Web3.to_checksum_address("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c")
 PANCAKE_V2_ROUTER = Web3.to_checksum_address("0x10ED43C718714eb63d5aa57b78b54704e256024e")
 MAX_WALLETS = 1000
-DB_PATH = "alfaquant_vault.db"
+DB_PATH = os.getenv("DB_PATH", "alfaquant_vault.db").strip()
 LOGO_PATH = os.getenv("LOGO_PATH", "logo.png").strip()
 LOGO_URL = os.getenv("LOGO_URL", "https://imglink.cc/cdn/zD1yGg0IxQ.jpeg").strip()
 
@@ -335,7 +335,8 @@ STRINGS = {
             "▸ <b>Unrealized Value:</b> <code>${vault_usd:,.2f}</code>\n"
             "▸ <b>Net PnL:</b> <code>{pnl_sign}${pnl_usd:,.2f}</code> (<code>{pnl_pct:+.2f}%</code>)\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<b>Price Trend (Recent Snapshots)</b>\n<pre>{chart}</pre>"
+            "<b>Price Trend (Recent Snapshots)</b>\n<pre>{chart}</pre>\n"
+            "▸ <b>Feed:</b> <code>{source}</code>"
         ),
         "btn_refresh_pnl": "🔄 Refresh PnL",
         "security_menu": (
@@ -592,7 +593,8 @@ STRINGS = {
             "▸ <b>Açık Pozisyon Değeri:</b> <code>${vault_usd:,.2f}</code>\n"
             "▸ <b>Net PnL:</b> <code>{pnl_sign}${pnl_usd:,.2f}</code> (<code>{pnl_pct:+.2f}%</code>)\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<b>Fiyat Grafiği (Son Kayıtlar)</b>\n<pre>{chart}</pre>"
+            "<b>Fiyat Grafiği (Son Kayıtlar)</b>\n<pre>{chart}</pre>\n"
+            "▸ <b>Kaynak:</b> <code>{source}</code>"
         ),
         "btn_refresh_pnl": "🔄 PnL Yenile",
         "security_menu": (
@@ -621,6 +623,9 @@ STRINGS = {
 
 # ================= DATABASE & VAULT =================
 def init_db():
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute(
@@ -729,7 +734,7 @@ def get_price_history(limit: int = 12) -> list[float]:
 
 def render_ascii_chart(values: list[float], height: int = 6) -> str:
     if len(values) < 2:
-        return "Collecting snapshots... check again soon."
+        return "Collecting snapshots... tap Refresh PnL again shortly."
     lo = min(values)
     hi = max(values)
     span = hi - lo if hi > lo else max(hi * 0.01, 1e-9)
@@ -1037,32 +1042,85 @@ async def get_bnb_usd_price() -> float:
 
 
 async def fetch_quant_market_snapshot() -> dict | None:
-    url = f"https://api.dexscreener.com/token-pairs/v1/bsc/{QUANT_CA}"
+    urls = [
+        f"https://api.dexscreener.com/token-pairs/v1/bsc/{QUANT_CA}",
+        f"https://api.dexscreener.com/latest/dex/tokens/{QUANT_CA}",
+    ]
+    pairs = []
+
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=12) as resp:
-                data = await resp.json()
-        if not data or not isinstance(data, list):
-            return None
-        pair = max(data, key=lambda p: float((p.get("liquidity") or {}).get("usd", 0)))
+            for url in urls:
+                try:
+                    async with session.get(url, timeout=10) as resp:
+                        if resp.status != 200:
+                            continue
+                        data = await resp.json()
+                    if isinstance(data, list) and data:
+                        pairs = data
+                        break
+                    if isinstance(data, dict) and isinstance(data.get("pairs"), list) and data["pairs"]:
+                        pairs = data["pairs"]
+                        break
+                except Exception as err:
+                    log_dedup_error("DexScreener endpoint", err)
+    except Exception as err:
+        log_dedup_error("QUANT market fetch", err)
+
+    if pairs:
+        pair = max(pairs, key=lambda p: float(((p.get("liquidity") or {}).get("usd")) or 0))
         price = float(pair.get("priceUsd") or 0)
         if price > 0:
             record_price_point(price)
         return {
             "price": price,
-            "price_raw": str(pair.get("priceUsd", "0")),
+            "price_raw": str(pair.get("priceUsd") or f"{price:.8f}"),
             "mcap": float(pair.get("marketCap") or pair.get("fdv") or 0),
-            "liq": float((pair.get("liquidity") or {}).get("usd", 0)),
-            "vol24": float((pair.get("volume") or {}).get("h24", 0)),
-            "vol1": float((pair.get("volume") or {}).get("h1", 0)),
-            "buys": int(((pair.get("txns") or {}).get("h24") or {}).get("buys", 0)),
-            "sells": int(((pair.get("txns") or {}).get("h24") or {}).get("sells", 0)),
-            "chg1": float((pair.get("priceChange") or {}).get("h1", 0)),
-            "chg24": float((pair.get("priceChange") or {}).get("h24", 0)),
+            "liq": float(((pair.get("liquidity") or {}).get("usd")) or 0),
+            "vol24": float(((pair.get("volume") or {}).get("h24")) or 0),
+            "vol1": float(((pair.get("volume") or {}).get("h1")) or 0),
+            "buys": int((((pair.get("txns") or {}).get("h24") or {}).get("buys")) or 0),
+            "sells": int((((pair.get("txns") or {}).get("h24") or {}).get("sells")) or 0),
+            "chg1": float(((pair.get("priceChange") or {}).get("h1")) or 0),
+            "chg24": float(((pair.get("priceChange") or {}).get("h24")) or 0),
+            "source": "DexScreener",
         }
+
+    # On-chain fallback: quote 1 $QUANT -> WBNB on PancakeSwap V2 * BNB/USD
+    try:
+        def chain_quote():
+            decimals = token_contract.functions.decimals().call()
+            one_token = 10 ** decimals
+            amounts = router_contract.functions.getAmountsOut(
+                one_token, [QUANT_CA, WBNB_ADDRESS]
+            ).call()
+            if not amounts or len(amounts) < 2 or amounts[-1] <= 0:
+                return 0.0
+            return float(w3.from_wei(amounts[-1], "ether"))
+
+        bnb_per_quant = await asyncio.to_thread(chain_quote)
+        if bnb_per_quant > 0:
+            bnb_usd = await get_bnb_usd_price()
+            price = bnb_per_quant * bnb_usd
+            if price > 0:
+                record_price_point(price)
+                return {
+                    "price": price,
+                    "price_raw": f"{price:.8f}",
+                    "mcap": 0.0,
+                    "liq": 0.0,
+                    "vol24": 0.0,
+                    "vol1": 0.0,
+                    "buys": 0,
+                    "sells": 0,
+                    "chg1": 0.0,
+                    "chg24": 0.0,
+                    "source": "PancakeSwap On-Chain",
+                }
     except Exception as err:
-        log_dedup_error("QUANT market fetch", err)
-        return None
+        log_dedup_error("On-chain price fallback", err)
+
+    return None
 
 
 def get_master_balances():
@@ -1250,22 +1308,28 @@ async def build_pnl_report() -> str:
     price = snap["price"] if snap else 0.0
     mcap = snap["mcap"] if snap else 0.0
     liq = snap["liq"] if snap else 0.0
+    src = snap.get("source", "No Pool / RPC") if snap else "No Pool / RPC"
 
     def scan_vault_holdings():
         wallets = get_wallets(limit=1000)
         if not wallets:
             return 0, 0, 0.0
-        decimals = token_contract.functions.decimals().call()
+        try:
+            decimals = token_contract.functions.decimals().call()
+        except Exception:
+            decimals = 18
         holders = 0
         total_raw = 0
-        for _, addr, _ in wallets:
-            try:
-                bal = token_contract.functions.balanceOf(addr).call()
-                if bal > 0:
-                    holders += 1
-                    total_raw += bal
-            except Exception as err:
-                log_dedup_error("PnL balance scan", err)
+        for grp in iter_groups(wallets, 50):
+            for _, addr, _ in grp:
+                try:
+                    bal = token_contract.functions.balanceOf(addr).call()
+                    if bal > 0:
+                        holders += 1
+                        total_raw += bal
+                except Exception as err:
+                    log_dedup_error("PnL balance scan", err)
+            time.sleep(0.15)
         return holders, len(wallets), total_raw / (10 ** decimals)
 
     holders, total_wallets, vault_quant = await asyncio.to_thread(scan_vault_holdings)
@@ -1290,6 +1354,7 @@ async def build_pnl_report() -> str:
         pnl_usd=abs(net_pnl),
         pnl_pct=pnl_pct,
         chart=html.escape(chart_text),
+        source=html.escape(src),
     )
 
 
@@ -1804,7 +1869,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             total_ok, total_low_bnb, total_fail, last_tx = 0, 0, 0, ""
             first_ready, first_low, _, master_bnb_rem = await asyncio.to_thread(precheck_and_fund_group, groups[0])
 
-            # Early fund-up message when 0 wallets across the batch can afford swap + gas
             if len(groups) == 1 and len(first_ready) == 0:
                 need_bnb = each_bnb + 0.0015
                 await query.message.reply_text(
@@ -1949,7 +2013,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await asyncio.sleep(BATCH_PAUSE_SEC)
 
             if total_ok > 0 and cur_price > 0:
-                # Approximate realized USD from sold share at current spot
                 approx_usd = total_ok * (pct / 100.0) * cur_price
                 record_trade_event("SELL", approx_usd, 0.0, total_ok, last_tx)
 
