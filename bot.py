@@ -1040,7 +1040,9 @@ async def surveillance_job(context: ContextTypes.DEFAULT_TYPE):
             return
         if latest <= last_block:
             return
-        from_blk = max(last_block + 1, latest - 10)
+        from_blk = max(last_block + 1, latest - 2)
+        if from_blk > latest:
+            return
         logs = await asyncio.to_thread(
             lambda: token_contract.events.Transfer().get_logs(from_block=from_blk, to_block=latest)
         )
@@ -1069,7 +1071,11 @@ async def surveillance_job(context: ContextTypes.DEFAULT_TYPE):
             )
         set_setting("last_block", str(latest))
     except Exception as e:
-        logger.warning(f"Surveillance poll skipped: {e}")
+        err_str = str(e)
+        if "-32005" in err_str or "limit exceeded" in err_str.lower():
+            logger.debug(f"Surveillance RPC rate-limited: {e}")
+        else:
+            logger.warning(f"Surveillance poll skipped: {e}")
 
 
 # ================= DASHBOARD RENDERERS =================
@@ -1112,6 +1118,24 @@ async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYP
             logger.warning(f"Remote LOGO_URL send failed: {e}")
 
     await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
+
+
+async def edit_or_reply_text(query, text: str, reply_markup=None, parse_mode: str = "HTML"):
+    if getattr(query.message, "photo", None):
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        return await query.message.reply_text(
+            text,
+            reply_markup=reply_markup,
+            parse_mode=parse_mode,
+        )
+    return await query.edit_message_text(
+        text,
+        reply_markup=reply_markup,
+        parse_mode=parse_mode,
+    )
 
 
 async def show_main_menu(query, context: ContextTypes.DEFAULT_TYPE):
@@ -1169,7 +1193,7 @@ async def prompt_step3_amount(query_or_msg, context: ContextTypes.DEFAULT_TYPE, 
         context.user_data["state"] = "SELL_STEP3_PCT"
         text = t("ask_sell_pct").format(count=count, mode_label=mode_label)
     if is_callback:
-        await query_or_msg.edit_message_text(text, parse_mode="HTML")
+        await edit_or_reply_text(query_or_msg, text, parse_mode="HTML")
     else:
         await query_or_msg.reply_text(text, parse_mode="HTML")
 
@@ -1186,7 +1210,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def wallets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_founder(update):
         return
-    await update.message.reply_text(render_wallets_text(), reply_markup=wallet_menu_kb(), parse_mode="HTML")
+    txt = await asyncio.to_thread(render_wallets_text)
+    await update.message.reply_text(txt, reply_markup=wallet_menu_kb(), parse_mode="HTML")
 
 
 async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1249,52 +1274,52 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "menu_master":
         context.user_data.clear()
         text, kb = await asyncio.to_thread(render_master_view)
-        await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+        await edit_or_reply_text(query, text, reply_markup=kb, parse_mode="HTML")
 
     elif data == "create_master_wallet":
         _, master_addr = create_or_set_master_wallet()
         msg = t("master_ready_created").format(master=master_addr)
-        await query.edit_message_text(msg, reply_markup=master_menu_kb(True), parse_mode="HTML")
+        await edit_or_reply_text(query, msg, reply_markup=master_menu_kb(True), parse_mode="HTML")
 
     elif data == "ask_import_master":
         context.user_data["state"] = "IMPORT_MASTER_KEY"
-        await query.edit_message_text(t("ask_import_key"), parse_mode="HTML")
+        await edit_or_reply_text(query, t("ask_import_key"), parse_mode="HTML")
 
     elif data == "ask_withdraw_main":
         if get_setting("paused", "ACTIVE") != "ACTIVE":
-            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
         master, _, _, _, _ = await asyncio.to_thread(get_master_balances)
         if not master:
-            await query.edit_message_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
             return
         context.user_data["state"] = "WITHDRAW_MAIN_ADDR"
-        await query.edit_message_text(t("ask_withdraw_addr"), parse_mode="HTML")
+        await edit_or_reply_text(query, t("ask_withdraw_addr"), parse_mode="HTML")
 
     elif data == "confirm_withdraw_main":
         if get_setting("paused", "ACTIVE") != "ACTIVE":
-            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
         pending = context.user_data.pop("pending_withdraw", None)
         master, _, q_raw, _, decimals = await asyncio.to_thread(get_master_balances)
         if not pending or not master:
             text, kb = await asyncio.to_thread(render_master_view)
-            await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+            await edit_or_reply_text(query, text, reply_markup=kb, parse_mode="HTML")
             return
 
         dest = pending["dest"]
         master_addr, master_pk = master[1], master[2]
-        await query.edit_message_text("⏳ Withdrawing Master Wallet funds to main wallet...", parse_mode="HTML")
+        await edit_or_reply_text(query, "⏳ Withdrawing Master Wallet funds to main wallet...", parse_mode="HTML")
 
         def run_withdraw():
-            nonlocal_sent_q = 0.0
-            nonlocal_sent_bnb = 0.0
-            nonlocal_last_tx = ""
+            sent_q = 0.0
+            sent_bnb = 0.0
+            last_tx = ""
             nonce = w3.eth.get_transaction_count(master_addr, "pending")
             if q_raw > 0:
                 tx_q = transfer_quant_tx(master_pk, dest, q_raw, nonce=nonce)
-                nonlocal_last_tx = tx_q
-                nonlocal_sent_q = q_raw / (10 ** decimals)
+                last_tx = tx_q
+                sent_q = q_raw / (10 ** decimals)
                 nonce += 1
             gas_price = w3.eth.gas_price
             gas_reserve = 21000 * gas_price * 2
@@ -1302,9 +1327,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sendable_wei = cur_bnb_wei - gas_reserve
             if sendable_wei > 0:
                 tx_b = send_bnb_tx(master_pk, dest, sendable_wei, nonce=nonce)
-                nonlocal_last_tx = tx_b
-                nonlocal_sent_bnb = float(w3.from_wei(sendable_wei, "ether"))
-            return nonlocal_sent_q, nonlocal_sent_bnb, nonlocal_last_tx
+                last_tx = tx_b
+                sent_bnb = float(w3.from_wei(sendable_wei, "ether"))
+            return sent_q, sent_bnb, last_tx
 
         try:
             sent_q_float, sent_bnb_float, last_tx = await asyncio.to_thread(run_withdraw)
@@ -1340,7 +1365,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "menu_wallets":
         txt = await asyncio.to_thread(render_wallets_text)
-        await query.edit_message_text(txt, reply_markup=wallet_menu_kb(), parse_mode="HTML")
+        await edit_or_reply_text(query, txt, reply_markup=wallet_menu_kb(), parse_mode="HTML")
 
     elif data.startswith("gen_"):
         n = int(data.split("_")[1])
@@ -1350,16 +1375,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if added > 0
             else t("gen_limit")
         )
-        await query.edit_message_text(msg, reply_markup=wallet_menu_kb(), parse_mode="HTML")
+        await edit_or_reply_text(query, msg, reply_markup=wallet_menu_kb(), parse_mode="HTML")
 
     elif data == "ask_disperse":
         context.user_data["state"] = "DISPERSE"
-        await query.edit_message_text(t("ask_disperse"), parse_mode="HTML")
+        await edit_or_reply_text(query, t("ask_disperse"), parse_mode="HTML")
 
     elif data == "sweep_all":
         wallets = get_wallets(limit=1000)
         if len(wallets) < 2:
-            await query.edit_message_text("⚠️ Need at least 2 wallets.", reply_markup=wallet_menu_kb())
+            await edit_or_reply_text(query, "⚠️ Need at least 2 wallets.", reply_markup=wallet_menu_kb())
             return
 
         def run_sweep():
@@ -1377,7 +1402,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return ok_cnt, master_addr
 
         ok, master_addr = await asyncio.to_thread(run_sweep)
-        await query.edit_message_text(
+        await edit_or_reply_text(
+            query,
             f"🧹 Swept BNB from <b>{ok}</b> wallets to Master (<code>{master_addr[:8]}...</code>).",
             reply_markup=wallet_menu_kb(),
             parse_mode="HTML",
@@ -1386,9 +1412,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "menu_trade":
         context.user_data.clear()
         if get_setting("paused", "ACTIVE") != "ACTIVE":
-            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
-        await query.edit_message_text(
+        await edit_or_reply_text(
+            query,
             t("trade_menu").format(slippage=slippage_pct()),
             reply_markup=trade_menu_kb(),
             parse_mode="HTML",
@@ -1396,13 +1423,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data in ("start_buy_flow", "start_sell_flow"):
         if get_setting("paused", "ACTIVE") != "ACTIVE":
-            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
         side = "BUY" if data == "start_buy_flow" else "SELL"
         context.user_data["trade_draft"] = {"side": side}
         context.user_data["state"] = "TRADE_STEP1_COUNT"
         icon = "🟢" if side == "BUY" else "🔴"
-        await query.edit_message_text(t("ask_wallet_count").format(icon=icon), parse_mode="HTML")
+        await edit_or_reply_text(query, t("ask_wallet_count").format(icon=icon), parse_mode="HTML")
 
     elif data in ("pick_mode_first", "pick_mode_random", "pick_mode_custom"):
         draft = context.user_data.get("trade_draft") or {}
@@ -1420,15 +1447,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             draft["mode"] = "custom"
             context.user_data["trade_draft"] = draft
             context.user_data["state"] = "TRADE_STEP2_CUSTOM_IDS"
-            await query.edit_message_text(t("ask_custom_ids").format(count=count, side=side), parse_mode="HTML")
+            await edit_or_reply_text(query, t("ask_custom_ids").format(count=count, side=side), parse_mode="HTML")
 
     elif data == "confirm_exec":
         if get_setting("paused", "ACTIVE") != "ACTIVE":
-            await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
+            await edit_or_reply_text(query, t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
         pending = context.user_data.pop("pending_trade", None)
         if not pending:
-            await query.edit_message_text(
+            await edit_or_reply_text(
+                query,
                 t("trade_menu").format(slippage=slippage_pct()),
                 reply_markup=trade_menu_kb(),
                 parse_mode="HTML",
@@ -1439,14 +1467,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             each_bnb = pending["each_bnb"]
             targets = await asyncio.to_thread(resolve_selected_wallets, pending, False)
             if not targets:
-                await query.edit_message_text("⚠️ No wallets available.", reply_markup=trade_menu_kb())
+                await edit_or_reply_text(query, "⚠️ No wallets available.", reply_markup=trade_menu_kb())
                 return
             all_wallets = get_wallets(limit=1)
             if not all_wallets:
-                await query.edit_message_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
+                await edit_or_reply_text(query, t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
                 return
             master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
-            await query.edit_message_text(t("exec_start").format(count=len(targets)), parse_mode="HTML")
+            await edit_or_reply_text(query, t("exec_start").format(count=len(targets)), parse_mode="HTML")
 
             def run_batch_buy():
                 gas_buffer = w3.to_wei(Decimal("0.0015"), "ether")
@@ -1496,7 +1524,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif pending["type"] == "SELL":
             pct = pending["pct"]
             holding = await asyncio.to_thread(resolve_selected_wallets, pending, True)
-            await query.edit_message_text(t("exec_start").format(count=len(holding)), parse_mode="HTML")
+            await edit_or_reply_text(query, t("exec_start").format(count=len(holding)), parse_mode="HTML")
 
             def run_batch_sell():
                 ok_cnt, fail_cnt, latest_hash = 0, 0, ""
@@ -1519,9 +1547,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
 
     elif data == "menu_intel":
-        await query.edit_message_text(t("intel_loading"), parse_mode="HTML")
+        await edit_or_reply_text(query, t("intel_loading"), parse_mode="HTML")
         report = await build_intel_report()
-        await query.edit_message_text(report, reply_markup=main_menu_kb(), parse_mode="HTML")
+        await query.message.reply_text(report, reply_markup=main_menu_kb(), parse_mode="HTML")
 
     elif data == "menu_security":
         text = t("security_menu").format(
@@ -1529,7 +1557,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             slippage=slippage_pct(),
             status=get_setting("paused", "ACTIVE"),
         )
-        await query.edit_message_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
+        await edit_or_reply_text(query, text, reply_markup=security_menu_kb(), parse_mode="HTML")
 
     elif data == "toggle_pause":
         cur = get_setting("paused", "ACTIVE")
@@ -1539,7 +1567,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             slippage=slippage_pct(),
             status=get_setting("paused", "ACTIVE"),
         )
-        await query.edit_message_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
+        await edit_or_reply_text(query, text, reply_markup=security_menu_kb(), parse_mode="HTML")
 
     elif data == "export_keys":
         wallets = get_wallets(limit=1000)
@@ -1722,6 +1750,10 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⚠️ Invalid input. Check your entry and try again.", parse_mode="HTML")
 
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+    logger.error("Unhandled Telegram update error", exc_info=context.error)
+
+
 def ensure_event_loop():
     try:
         asyncio.get_event_loop()
@@ -1742,6 +1774,7 @@ def main():
     app.add_handler(CommandHandler("language", language_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+    app.add_error_handler(error_handler)
     if app.job_queue is not None:
         app.job_queue.run_repeating(surveillance_job, interval=25, first=10)
     else:
