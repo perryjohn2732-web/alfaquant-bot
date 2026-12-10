@@ -35,7 +35,7 @@ QUANT_CA = Web3.to_checksum_address(
     os.getenv("QUANT_CA", "0x397397895FAC99De11F5893bc46E32324D313D92")
 )
 BSC_RPC_URL = os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/")
-SLIPPAGE_BPS = max(10, min(4900, int(os.getenv("SLIPPAGE_BPS", "500"))))  # 500 bps = 5%
+SLIPPAGE_BPS = max(10, min(4900, int(os.getenv("SLIPPAGE_BPS", "500"))))
 MASTER_KEY = os.getenv("MASTER_KEY", Fernet.generate_key().decode()).encode()
 cipher = Fernet(MASTER_KEY)
 
@@ -44,6 +44,7 @@ WBNB_ADDRESS = Web3.to_checksum_address("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc0
 PANCAKE_V2_ROUTER = Web3.to_checksum_address("0x10ED43C718714eb63d5aa57b78b54704e256024e")
 MAX_WALLETS = 1000
 DB_PATH = "alfaquant_vault.db"
+LOGO_PATH = os.getenv("LOGO_PATH", "logo.png")
 
 w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL, request_kwargs={"timeout": 15}))
 
@@ -69,18 +70,17 @@ token_contract = w3.eth.contract(address=QUANT_CA, abi=ERC20_ABI)
 # ================= BILINGUAL ENGINE (EN / TR) =================
 STRINGS = {
     "en": {
-        "unauthorized": "⛔ <b>Access Denied</b>\n<i>Restricted to the verified AlfaQuant AI founder.</i>",
-        "paused_warn": "🛑 <b>Emergency Pause Active</b>\nResume operations in <b>Security</b> before executing actions.",
+        "unauthorized": "⛔ <b>Access Denied</b>\n<i>Verified AlfaQuant AI founder only.</i>",
+        "paused_warn": "🛑 <b>Emergency Pause Active</b>\nResume in <b>Security</b> first.",
         "welcome": (
-            "⚡ <b>ALFAQUANT AI</b>  <code>BNB MAINNET</code>\n"
+            "⚡ <b>ALFAQUANT AI</b> · <code>BNB MAINNET</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Token:</b> <code>$QUANT</code> · <code>{ca}</code>\n"
-            "• <b>Vault:</b> <code>{count} / 1000</code> wallets\n"
-            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Engine:</b> <code>{status}</code> · <b>Alerts:</b> <code>{monitor}</code>\n"
-            "• <b>Locale:</b> English 🇬🇧\n"
+            "▸ <b>Token:</b> <code>$QUANT</code> (<code>{ca}</code>)\n"
+            "▸ <b>Vault:</b> <code>{count}/1000</code> · <b>Slippage:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Engine:</b> <code>{status}</code> · <b>Alerts:</b> <code>{monitor}</code>\n"
+            "▸ <b>Language:</b> English 🇬🇧\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Select a module below:</i>"
+            "<i>➜ Choose a module below:</i>"
         ),
         "btn_master": "🏦 Master Wallet",
         "btn_wallets": "👛 Wallets ({count}/1000)",
@@ -91,399 +91,428 @@ STRINGS = {
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Dashboard",
         "master_setup": (
-            "🏦 <b>MASTER WALLET SETUP (BNB CHAIN)</b>\n"
+            "🏦 <b>MASTER WALLET SETUP</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "No Master Wallet is set up yet.\n"
-            "Create a new BNB wallet now or import an existing private key.\n"
-            "━━━━━━━━━━━━━━━━━━━━"
+            "▸ <b>Status:</b> Not configured yet\n"
+            "▸ <b>Network:</b> BNB Smart Chain\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Create a fresh BNB wallet or import a key:</i>"
         ),
         "btn_create_master": "✨ Create New BNB Wallet",
         "btn_import_master": "📥 Import BNB Wallet",
         "ask_import_key": (
-            "📥 <b>Import BNB Wallet</b>\n"
-            "Send the private key (<code>0x...</code> or 64 hex chars) for your BNB Master Wallet.\n"
-            "<i>Tip: Delete your message after importing for extra safety.</i>"
+            "📥 <b>IMPORT BNB WALLET</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Input:</b> Private key (<code>0x...</code> or 64 hex)\n"
+            "▸ <b>Security:</b> Encrypted with AES-256\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Delete your message right after sending.</i>"
         ),
         "master_ready_created": (
-            "✅ <b>NEW BNB MASTER WALLET READY</b>\n"
+            "✅ <b>BNB MASTER WALLET READY</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Address:</b> <code>{master}</code>\n"
-            "• <b>Network:</b> BNB Smart Chain (BSC)\n"
-            "• <b>Status:</b> Ready to fund &amp; trade\n"
+            "▸ <b>Address:</b> <code>{master}</code>\n"
+            "▸ <b>Chain:</b> BNB Smart Chain\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "master_ready_imported": (
-            "✅ <b>BNB MASTER WALLET IMPORTED</b>\n"
+            "✅ <b>BNB WALLET IMPORTED</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Address:</b> <code>{master}</code>\n"
-            "• <b>Network:</b> BNB Smart Chain (BSC)\n"
-            "• <b>Status:</b> Ready\n"
+            "▸ <b>Address:</b> <code>{master}</code>\n"
+            "▸ <b>Chain:</b> BNB Smart Chain\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "master_menu": (
             "🏦 <b>MASTER WALLET (#1)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Address:</b> <code>{master}</code>\n"
-            "• <b>BNB Balance:</b> <code>{bnb:.5f} BNB</code>\n"
-            "• <b>$QUANT Balance:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>View live balances or withdraw everything to your main wallet.</i>"
+            "▸ <b>Address:</b> <code>{master}</code>\n"
+            "▸ <b>BNB:</b> <code>{bnb:.5f} BNB</code>\n"
+            "▸ <b>$QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_withdraw_main": "📤 Withdraw All to Main Wallet",
         "ask_withdraw_addr": (
-            "📤 <b>Withdraw All to Main Wallet</b>\n"
-            "Send your destination main wallet address (<code>0x...</code>):"
+            "📤 <b>WITHDRAW TO MAIN WALLET</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Send:</b> Destination <code>0x...</code> address\n"
+            "▸ <b>Moves:</b> All <code>$QUANT</code> + BNB after gas\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_withdraw": (
-            "🛡️ <b>CONFIRM FULL WITHDRAWAL</b>\n"
+            "🛡️ <b>CONFIRM WITHDRAWAL</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>From Master:</b> <code>{master}</code>\n"
-            "• <b>To Main Wallet:</b> <code>{dest}</code>\n"
-            "• <b>$QUANT to Send:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "• <b>Est. BNB to Send:</b> <code>{est_bnb:.5f} BNB</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Transfers all available $QUANT and remaining BNB after gas.</i>"
+            "▸ <b>From:</b> <code>{master}</code>\n"
+            "▸ <b>To:</b> <code>{dest}</code>\n"
+            "▸ <b>$QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "▸ <b>Est. BNB:</b> <code>{est_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_confirm_withdraw": "✅ Confirm Withdraw All",
         "withdraw_done": (
-            "✅ <b>MASTER WITHDRAWAL COMPLETE</b>\n"
+            "✅ <b>WITHDRAWAL COMPLETE</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Destination:</b> <code>{dest}</code>\n"
-            "• <b>$QUANT Sent:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "• <b>BNB Sent:</b> <code>{bnb:.5f} BNB</code>\n"
-            "• <b>Latest Tx:</b> {tx_link}"
+            "▸ <b>To:</b> <code>{dest}</code>\n"
+            "▸ <b>$QUANT Sent:</b> <code>{qbal:,.2f}</code>\n"
+            "▸ <b>BNB Sent:</b> <code>{bnb:.5f} BNB</code>\n"
+            "▸ <b>Tx:</b> {tx_link}\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "wallet_menu": (
-            "👛 <b>MULTI-WALLET VAULT</b>\n"
+            "👛 <b>WALLET VAULT</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Active Wallets:</b> <code>{count} / 1000</code>\n"
-            "• <b>Master (#1):</b> <code>{master}</code>\n"
-            "• <b>Master BNB:</b> <code>{bnb:.4f} BNB</code>\n"
-            "• <b>Master $QUANT:</b> <code>{qbal:,.2f}</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Fund Wallet #1 with BNB for batch runs.</i>"
+            "▸ <b>Wallets:</b> <code>{count}/1000</code>\n"
+            "▸ <b>Master (#1):</b> <code>{master}</code>\n"
+            "▸ <b>Master BNB:</b> <code>{bnb:.4f} BNB</code>\n"
+            "▸ <b>Master $QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_gen_10": "➕ +10",
         "btn_gen_50": "➕ +50",
         "btn_gen_200": "➕ +200",
         "btn_disperse": "💸 Disperse BNB",
         "btn_sweep": "🧹 Sweep to Master",
-        "gen_done": "✅ Added <b>{added}</b> encrypted wallets.\nVault total: <b>{total} / 1000</b>.",
-        "gen_limit": "⚠️ Vault is already at the <b>1,000</b> wallet maximum.",
+        "gen_done": "✅ Created <b>{added}</b> wallets (<code>{total}/1000</code>).",
+        "gen_limit": "⚠️ Vault is at the <b>1,000</b> wallet limit.",
         "ask_disperse": (
-            "💸 <b>Manual BNB Disperse</b>\n"
-            "Send: <code>&lt;bnb_each&gt; &lt;wallet_count&gt;</code>\n"
-            "Example: <code>0.005 20</code>"
+            "💸 <b>MANUAL BNB DISPERSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Format:</b> <code>bnb_each  wallet_count</code>\n"
+            "▸ <b>Example:</b> <code>0.005 20</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Sends 0.005 BNB from #1 to 20 sub-wallets.</i>"
         ),
         "trade_menu": (
-            "⚡ <b>SELECTIVE EXECUTION ($QUANT)</b>\n"
+            "⚡ <b>SELECTIVE TRADE ($QUANT)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Step 1:</b> Choose how many wallets to use\n"
-            "• <b>Step 2:</b> Pick which wallets to select\n"
-            "• <b>Step 3:</b> Enter USD amount (Buy) or % (Sell)\n"
-            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>1.</b> Wallet count\n"
+            "▸ <b>2.</b> Wallet selection\n"
+            "▸ <b>3.</b> USD amount (Buy) or % (Sell)\n"
+            "▸ <b>Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_batch_buy": "🟢 Buy $QUANT",
         "btn_batch_sell": "🔴 Sell $QUANT",
         "ask_wallet_count": (
-            "{icon} <b>Step 1 of 3 — How Many Wallets?</b>\n"
-            "Send the number of wallets to use (<code>1</code> to <code>1000</code>).\n"
-            "Example: <code>5</code>"
+            "{icon} <b>STEP 1/3 · WALLET COUNT</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Range:</b> <code>1</code> to <code>1000</code>\n"
+            "▸ <b>Example:</b> <code>5</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "pick_wallet_mode": (
-            "{icon} <b>Step 2 of 3 — Select Wallets</b>\n"
-            "Using <b>{count}</b> wallets. How do you want to choose them?"
+            "{icon} <b>STEP 2/3 · SELECT WALLETS</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Count:</b> <code>{count}</code> wallets\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Pick how to select them:</i>"
         ),
         "btn_pick_first": "🔢 First {count}",
         "btn_pick_random": "🎲 Random {count}",
         "btn_pick_custom": "🎯 Custom IDs",
         "ask_custom_ids": (
-            "🎯 <b>Enter Wallet Numbers</b>\n"
-            "Send up to <b>{count}</b> wallet IDs separated by commas.\n"
-            "Example: <code>1,2,4,7</code>"
+            "🎯 <b>CUSTOM WALLET IDs</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Max IDs:</b> <code>{count}</code>\n"
+            "▸ <b>Example:</b> <code>1,2,4,7</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "ask_buy_usd": (
-            "🟢 <b>Step 3 of 3 — Total USD Amount</b>\n"
-            "• <b>Selected Wallets:</b> <code>{count}</code> ({mode_label})\n\n"
-            "Send the total <b>USD</b> amount to spend.\n"
-            "Example: <code>25</code> or <code>$25</code>"
+            "🟢 <b>STEP 3/3 · BUY AMOUNT (USD)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Example:</b> <code>25</code> or <code>$25</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "ask_sell_pct": (
-            "🔴 <b>Step 3 of 3 — Sell Percentage</b>\n"
-            "• <b>Selected Wallets:</b> <code>{count}</code> ({mode_label})\n\n"
-            "Send the percentage of <code>$QUANT</code> to sell (<code>1</code> to <code>100</code>).\n"
-            "Example: <code>100</code>"
+            "🔴 <b>STEP 3/3 · SELL SHARE (%)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Range &amp; Ex.:</b> <code>1</code>–<code>100</code> · <code>100</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_buy": (
-            "🛡️ <b>CONFIRM BUY ORDER</b>\n"
+            "🛡️ <b>CONFIRM BUY</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
-            "• <b>Total Spend:</b> <code>${usd:.2f} USD</code>\n"
-            "• <b>Est. Total BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
-            "• <b>Est. Per Wallet:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
-            "• <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Spend:</b> <code>${usd:.2f} USD</code>\n"
+            "▸ <b>Est. BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
+            "▸ <b>Per Wallet:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "▸ <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
-            "🛡️ <b>CONFIRM SELL ORDER</b>\n"
+            "🛡️ <b>CONFIRM SELL</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
-            "• <b>Sell Share:</b> <code>{pct}%</code> $QUANT per wallet\n"
-            "• <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Pacing:</b> Randomized delays\n"
+            "▸ <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Sell Share:</b> <code>{pct}%</code> $QUANT/wallet\n"
+            "▸ <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_approve": "✅ Execute",
         "btn_cancel": "❌ Cancel",
-        "exec_start": "⏳ Running across <b>{count}</b> wallets...",
+        "exec_start": "⏳ Executing on <b>{count}</b> wallets...",
         "exec_done": (
             "✅ <b>EXECUTION COMPLETE</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Success:</b> <code>{ok}/{total}</code>\n"
-            "• <b>Skipped/Failed:</b> <code>{fail}</code>\n"
-            "• <b>Latest Tx:</b> {tx_link}"
+            "▸ <b>Success:</b> <code>{ok}/{total}</code>\n"
+            "▸ <b>Skipped/Failed:</b> <code>{fail}</code>\n"
+            "▸ <b>Tx:</b> {tx_link}\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
-        "intel_loading": "🧠 Pulling live <code>$QUANT</code> pool &amp; flow data...",
+        "intel_loading": "🧠 Loading <code>$QUANT</code> market data...",
         "intel_report": (
-            "🧠 <b>ALFAQUANT MARKET INTEL</b>\n"
+            "🧠 <b>$QUANT MARKET INTEL</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Price:</b> <code>${price}</code>\n"
-            "• <b>MCap / FDV:</b> <code>${mcap:,.0f}</code>\n"
-            "• <b>Liquidity:</b> <code>${liq:,.2f}</code>\n"
-            "• <b>Vol (24h / 1h):</b> <code>${vol24:,.2f}</code> / <code>${vol1:,.2f}</code>\n"
-            "• <b>Txns (24h):</b> <code>{buys}B</code> · <code>{sells}S</code>\n"
-            "• <b>Change (1h / 24h):</b> <code>{chg1}%</code> / <code>{chg24}%</code>\n"
+            "▸ <b>Price:</b> <code>${price}</code>\n"
+            "▸ <b>MCap / FDV:</b> <code>${mcap:,.0f}</code>\n"
+            "▸ <b>Liquidity:</b> <code>${liq:,.2f}</code>\n"
+            "▸ <b>Vol (24h/1h):</b> <code>${vol24:,.2f}</code> / <code>${vol1:,.2f}</code>\n"
+            "▸ <b>Txns (24h):</b> <code>{buys}B</code> · <code>{sells}S</code>\n"
+            "▸ <b>Chg (1h/24h):</b> <code>{chg1}%</code> / <code>{chg24}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<b>Assessment</b>\n{assessment}"
+            "<b>Notes</b>\n{assessment}"
         ),
         "security_menu": (
-            "🔐 <b>SECURITY &amp; CUSTODY</b>\n"
+            "🔐 <b>SECURITY</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Cipher:</b> AES-256 (Fernet)\n"
-            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Founder ID:</b> <code>{owner}</code>\n"
-            "• <b>Engine State:</b> <code>{status}</code>\n"
+            "▸ <b>Vault Cipher:</b> AES-256 (Fernet)\n"
+            "▸ <b>Slippage:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Owner ID:</b> <code>{owner}</code>\n"
+            "▸ <b>Engine:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_pause": "🛑 Toggle Pause",
         "btn_export": "📥 Export Keys (JSON)",
-        "export_warn": "🔐 <b>Founder Key Backup</b> — Store offline and delete this message.",
+        "export_warn": "🔐 <b>Key Backup</b> — Save offline and delete this message.",
         "alert_tx": (
-            "📡 <b>$QUANT TRANSFER ALERT</b>\n"
-            "• <b>Side:</b> {kind}\n"
-            "• <b>Amount:</b> <code>{amount:,.2f} $QUANT</code>\n"
-            "• <b>Wallet:</b> <code>{wallet}</code>\n"
-            "• <b>Tx:</b> <a href=\"https://bscscan.com/tx/{tx}\">BscScan</a>"
+            "📡 <b>$QUANT ALERT</b>\n"
+            "▸ <b>Type:</b> {kind}\n"
+            "▸ <b>Amount:</b> <code>{amount:,.2f} $QUANT</code>\n"
+            "▸ <b>Wallet:</b> <code>{wallet}</code>\n"
+            "▸ <b>Tx:</b> <a href=\"https://bscscan.com/tx/{tx}\">BscScan</a>"
         ),
     },
     "tr": {
         "unauthorized": "⛔ <b>Erişim Reddedildi</b>\n<i>Yalnızca doğrulanmış AlfaQuant AI kurucusuna özeldir.</i>",
-        "paused_warn": "🛑 <b>Acil Durdurma Aktif</b>\nİşlem öncesi <b>Güvenlik</b> menüsünden sistemi açın.",
+        "paused_warn": "🛑 <b>Acil Durdurma Aktif</b>\nÖnce <b>Güvenlik</b> menüsünden açın.",
         "welcome": (
-            "⚡ <b>ALFAQUANT AI</b>  <code>BNB MAINNET</code>\n"
+            "⚡ <b>ALFAQUANT AI</b> · <code>BNB MAINNET</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Token:</b> <code>$QUANT</code> · <code>{ca}</code>\n"
-            "• <b>Kasa:</b> <code>{count} / 1000</code> cüzdan\n"
-            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Motor:</b> <code>{status}</code> · <b>Uyarı:</b> <code>{monitor}</code>\n"
-            "• <b>Dil:</b> Türkçe 🇹🇷\n"
+            "▸ <b>Token:</b> <code>$QUANT</code> (<code>{ca}</code>)\n"
+            "▸ <b>Kasa:</b> <code>{count}/1000</code> · <b>Kayma:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Motor:</b> <code>{status}</code> · <b>Uyarı:</b> <code>{monitor}</code>\n"
+            "▸ <b>Dil:</b> Türkçe 🇹🇷\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Bir modül seçin:</i>"
+            "<i>➜ Bir modül seçin:</i>"
         ),
         "btn_master": "🏦 Ana Cüzdan",
         "btn_wallets": "👛 Cüzdanlar ({count}/1000)",
-        "btn_trade": "⚡ Alım / Satım",
-        "btn_intel": "🧠 Piyasa Analizi",
+        "btn_trade": "⚡ Al / Sat",
+        "btn_intel": "🧠 Piyasa",
         "btn_monitor": "📡 Uyarı: {status}",
         "btn_security": "🔐 Güvenlik",
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Ana Panel",
         "master_setup": (
-            "🏦 <b>ANA CÜZDAN KURULUMU (BNB CHAIN)</b>\n"
+            "🏦 <b>ANA CÜZDAN KURULUMU</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Henüz bir Ana Cüzdan tanımlanmadı.\n"
-            "Yeni bir BNB cüzdanı oluşturun veya özel anahtar içe aktarın.\n"
-            "━━━━━━━━━━━━━━━━━━━━"
+            "▸ <b>Durum:</b> Henüz kurulmadı\n"
+            "▸ <b>Ağ:</b> BNB Smart Chain\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Yeni BNB cüzdanı oluşturun veya içe aktarın:</i>"
         ),
         "btn_create_master": "✨ Yeni BNB Cüzdan Oluştur",
         "btn_import_master": "📥 BNB Cüzdan İçe Aktar",
         "ask_import_key": (
-            "📥 <b>BNB Cüzdan İçe Aktar</b>\n"
-            "BNB Ana Cüzdanınız için özel anahtarı (<code>0x...</code> veya 64 hex karakter) gönderin.\n"
-            "<i>İpucu: Güvenlik için içe aktardıktan sonra mesajınızı silin.</i>"
+            "📥 <b>BNB CÜZDAN İÇE AKTAR</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Girdi:</b> Özel anahtar (<code>0x...</code> veya 64 hex)\n"
+            "▸ <b>Güvenlik:</b> AES-256 şifreli\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Gönderdikten sonra mesajınızı silin.</i>"
         ),
         "master_ready_created": (
-            "✅ <b>YENİ BNB ANA CÜZDAN HAZIR</b>\n"
+            "✅ <b>BNB ANA CÜZDAN HAZIR</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Adres:</b> <code>{master}</code>\n"
-            "• <b>Ağ:</b> BNB Smart Chain (BSC)\n"
-            "• <b>Durum:</b> Fonlama ve işleme hazır\n"
+            "▸ <b>Adres:</b> <code>{master}</code>\n"
+            "▸ <b>Ağ:</b> BNB Smart Chain\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "master_ready_imported": (
-            "✅ <b>BNB ANA CÜZDAN İÇE AKTARILDI</b>\n"
+            "✅ <b>BNB CÜZDAN İÇE AKTARILDI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Adres:</b> <code>{master}</code>\n"
-            "• <b>Ağ:</b> BNB Smart Chain (BSC)\n"
-            "• <b>Durum:</b> Hazır\n"
+            "▸ <b>Adres:</b> <code>{master}</code>\n"
+            "▸ <b>Ağ:</b> BNB Smart Chain\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "master_menu": (
             "🏦 <b>ANA CÜZDAN (#1)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Adres:</b> <code>{master}</code>\n"
-            "• <b>BNB Bakiye:</b> <code>{bnb:.5f} BNB</code>\n"
-            "• <b>$QUANT Bakiye:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Canlı bakiyeyi görün veya tümünü ana hesabınıza çekin.</i>"
+            "▸ <b>Adres:</b> <code>{master}</code>\n"
+            "▸ <b>BNB:</b> <code>{bnb:.5f} BNB</code>\n"
+            "▸ <b>$QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_withdraw_main": "📤 Tümünü Ana Hesaba Çek",
         "ask_withdraw_addr": (
-            "📤 <b>Tümünü Ana Hesaba Çek</b>\n"
-            "Hedef ana cüzdan adresini gönderin (<code>0x...</code>):"
+            "📤 <b>ANA HESABA ÇEKİM</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Gönderin:</b> Hedef <code>0x...</code> adresi\n"
+            "▸ <b>Aktarılır:</b> Tüm <code>$QUANT</code> + kalan BNB\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_withdraw": (
-            "🛡️ <b>TÜMÜNÜ ÇEKME ONAYI</b>\n"
+            "🛡️ <b>ÇEKİM ONAYI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Kaynak Cüzdan:</b> <code>{master}</code>\n"
-            "• <b>Hedef Cüzdan:</b> <code>{dest}</code>\n"
-            "• <b>Gönderilecek $QUANT:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "• <b>Tahmini BNB:</b> <code>{est_bnb:.5f} BNB</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Mevcut tüm $QUANT ve komisyon sonrası kalan BNB aktarılır.</i>"
+            "▸ <b>Kaynak:</b> <code>{master}</code>\n"
+            "▸ <b>Hedef:</b> <code>{dest}</code>\n"
+            "▸ <b>$QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "▸ <b>Tahmini BNB:</b> <code>{est_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_confirm_withdraw": "✅ Tümünü Çekmeyi Onayla",
         "withdraw_done": (
-            "✅ <b>ANA CÜZDAN ÇEKİMİ TAMAMLANDI</b>\n"
+            "✅ <b>ÇEKİM TAMAMLANDI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Hedef:</b> <code>{dest}</code>\n"
-            "• <b>Gönderilen $QUANT:</b> <code>{qbal:,.2f} $QUANT</code>\n"
-            "• <b>Gönderilen BNB:</b> <code>{bnb:.5f} BNB</code>\n"
-            "• <b>Son İşlem:</b> {tx_link}"
+            "▸ <b>Hedef:</b> <code>{dest}</code>\n"
+            "▸ <b>$QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "▸ <b>BNB:</b> <code>{bnb:.5f} BNB</code>\n"
+            "▸ <b>İşlem:</b> {tx_link}\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "wallet_menu": (
-            "👛 <b>ÇOKLU CÜZDAN KASASI</b>\n"
+            "👛 <b>CÜZDAN KASASI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Aktif Cüzdan:</b> <code>{count} / 1000</code>\n"
-            "• <b>Ana (#1):</b> <code>{master}</code>\n"
-            "• <b>Ana BNB:</b> <code>{bnb:.4f} BNB</code>\n"
-            "• <b>Ana $QUANT:</b> <code>{qbal:,.2f}</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Toplu işlemler için Cüzdan #1'e BNB yükleyin.</i>"
+            "▸ <b>Cüzdan:</b> <code>{count}/1000</code>\n"
+            "▸ <b>Ana (#1):</b> <code>{master}</code>\n"
+            "▸ <b>Ana BNB:</b> <code>{bnb:.4f} BNB</code>\n"
+            "▸ <b>Ana $QUANT:</b> <code>{qbal:,.2f}</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_gen_10": "➕ +10",
         "btn_gen_50": "➕ +50",
         "btn_gen_200": "➕ +200",
         "btn_disperse": "💸 BNB Dağıt",
         "btn_sweep": "🧹 Ana Cüzdana Topla",
-        "gen_done": "✅ <b>{added}</b> şifreli cüzdan eklendi.\nToplam: <b>{total} / 1000</b>.",
-        "gen_limit": "⚠️ Maksimum <b>1.000</b> cüzdan sınırına ulaşıldı.",
+        "gen_done": "✅ <b>{added}</b> cüzdan eklendi (<code>{total}/1000</code>).",
+        "gen_limit": "⚠️ Kasa <b>1.000</b> cüzdan sınırında.",
         "ask_disperse": (
-            "💸 <b>Manuel BNB Dağıtım</b>\n"
-            "Gönderin: <code>&lt;cüzdan_başı_bnb&gt; &lt;adet&gt;</code>\n"
-            "Örnek: <code>0.005 20</code>"
+            "💸 <b>MANUEL BNB DAĞITIM</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Format:</b> <code>cuzdan_basi_bnb  adet</code>\n"
+            "▸ <b>Örnek:</b> <code>0.005 20</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ #1'den 20 alt cüzdana 0.005 BNB gönderir.</i>"
         ),
         "trade_menu": (
             "⚡ <b>SEÇİMLİ İŞLEM ($QUANT)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>1. Adım:</b> Kaç cüzdan kullanılacağını girin\n"
-            "• <b>2. Adım:</b> Cüzdan seçim yöntemini seçin\n"
-            "• <b>3. Adım:</b> USD tutarı (Al) veya % (Sat) girin\n"
-            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>1.</b> Cüzdan adedi\n"
+            "▸ <b>2.</b> Seçim yöntemi\n"
+            "▸ <b>3.</b> USD tutarı (Al) veya % (Sat)\n"
+            "▸ <b>Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_batch_buy": "🟢 $QUANT Al",
         "btn_batch_sell": "🔴 $QUANT Sat",
         "ask_wallet_count": (
-            "{icon} <b>1/3 Adım — Kaç Cüzdan Kullanılacak?</b>\n"
-            "Kullanılacak cüzdan sayısını girin (<code>1</code> - <code>1000</code>).\n"
-            "Örnek: <code>5</code>"
+            "{icon} <b>ADIM 1/3 · CÜZDAN ADEDİ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Aralık:</b> <code>1</code> - <code>1000</code>\n"
+            "▸ <b>Örnek:</b> <code>5</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "pick_wallet_mode": (
-            "{icon} <b>2/3 Adım — Cüzdan Seçimi</b>\n"
-            "<b>{count}</b> cüzdan kullanılacak. Nasıl seçilsin?"
+            "{icon} <b>ADIM 2/3 · CÜZDAN SEÇİMİ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Adet:</b> <code>{count}</code> cüzdan\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Seçim yöntemini belirleyin:</i>"
         ),
         "btn_pick_first": "🔢 İlk {count}",
         "btn_pick_random": "🎲 Rastgele {count}",
         "btn_pick_custom": "🎯 Özel ID'ler",
         "ask_custom_ids": (
-            "🎯 <b>Cüzdan Numaralarını Girin</b>\n"
-            "En fazla <b>{count}</b> cüzdan ID'sini virgülle ayırarak yazın.\n"
-            "Örnek: <code>1,2,4,7</code>"
+            "🎯 <b>ÖZEL CÜZDAN ID'LERİ</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Maks. Adet:</b> <code>{count}</code>\n"
+            "▸ <b>Örnek:</b> <code>1,2,4,7</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "ask_buy_usd": (
-            "🟢 <b>3/3 Adım — Toplam USD Tutarı</b>\n"
-            "• <b>Seçilen Cüzdan:</b> <code>{count}</code> ({mode_label})\n\n"
-            "Harcamak istediğiniz toplam <b>USD</b> tutarını yazın.\n"
-            "Örnek: <code>25</code> veya <code>$25</code>"
+            "🟢 <b>ADIM 3/3 · ALIM TUTARI (USD)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Örnek:</b> <code>25</code> veya <code>$25</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "ask_sell_pct": (
-            "🔴 <b>3/3 Adım — Satış Yüzdesi</b>\n"
-            "• <b>Seçilen Cüzdan:</b> <code>{count}</code> ({mode_label})\n\n"
-            "Satılacak <code>$QUANT</code> yüzdesini girin (<code>1</code> - <code>100</code>).\n"
-            "Örnek: <code>100</code>"
+            "🔴 <b>ADIM 3/3 · SATIŞ ORANI (%)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Aralık &amp; Örn.:</b> <code>1</code>-<code>100</code> · <code>100</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_buy": (
             "🛡️ <b>ALIM ONAYI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
-            "• <b>Toplam Tutar:</b> <code>${usd:.2f} USD</code>\n"
-            "• <b>Tahmini Toplam BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
-            "• <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
-            "• <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Tutar:</b> <code>${usd:.2f} USD</code>\n"
+            "▸ <b>Tahmini BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
+            "▸ <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "▸ <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
             "🛡️ <b>SATIŞ ONAYI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
-            "• <b>Satış Oranı:</b> Cüzdan başı <code>%{pct}</code> $QUANT\n"
-            "• <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Hız:</b> Rastgele gecikmeli\n"
+            "▸ <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
+            "▸ <b>Satış:</b> Cüzdan başı <code>%{pct}</code> $QUANT\n"
+            "▸ <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_approve": "✅ Onayla",
         "btn_cancel": "❌ İptal",
-        "exec_start": "⏳ <b>{count}</b> cüzdan üzerinde çalıştırılıyor...",
+        "exec_start": "⏳ <b>{count}</b> cüzdanda çalıştırılıyor...",
         "exec_done": (
             "✅ <b>İŞLEM TAMAMLANDI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Başarılı:</b> <code>{ok}/{total}</code>\n"
-            "• <b>Atlanan/Hata:</b> <code>{fail}</code>\n"
-            "• <b>Son İşlem:</b> {tx_link}"
+            "▸ <b>Başarılı:</b> <code>{ok}/{total}</code>\n"
+            "▸ <b>Atlanan/Hata:</b> <code>{fail}</code>\n"
+            "▸ <b>İşlem:</b> {tx_link}\n"
+            "━━━━━━━━━━━━━━━━━━━━"
         ),
-        "intel_loading": "🧠 Canlı <code>$QUANT</code> likidite ve işlem verileri çekiliyor...",
+        "intel_loading": "🧠 <code>$QUANT</code> piyasa verileri çekiliyor...",
         "intel_report": (
-            "🧠 <b>ALFAQUANT PİYASA ANALİZİ</b>\n"
+            "🧠 <b>$QUANT PİYASA ANALİZİ</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Fiyat:</b> <code>${price}</code>\n"
-            "• <b>MCap / FDV:</b> <code>${mcap:,.0f}</code>\n"
-            "• <b>Likidite:</b> <code>${liq:,.2f}</code>\n"
-            "• <b>Hacim (24s / 1s):</b> <code>${vol24:,.2f}</code> / <code>${vol1:,.2f}</code>\n"
-            "• <b>İşlem (24s):</b> <code>{buys}A</code> · <code>{sells}S</code>\n"
-            "• <b>Değişim (1s / 24s):</b> <code>{chg1}%</code> / <code>{chg24}%</code>\n"
+            "▸ <b>Fiyat:</b> <code>${price}</code>\n"
+            "▸ <b>MCap / FDV:</b> <code>${mcap:,.0f}</code>\n"
+            "▸ <b>Likidite:</b> <code>${liq:,.2f}</code>\n"
+            "▸ <b>Hacim (24s/1s):</b> <code>${vol24:,.2f}</code> / <code>${vol1:,.2f}</code>\n"
+            "▸ <b>İşlem (24s):</b> <code>{buys}A</code> · <code>{sells}S</code>\n"
+            "▸ <b>Değ. (1s/24s):</b> <code>{chg1}%</code> / <code>{chg24}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "<b>Değerlendirme</b>\n{assessment}"
+            "<b>Notlar</b>\n{assessment}"
         ),
         "security_menu": (
-            "🔐 <b>GÜVENLİK VE KONTROL</b>\n"
+            "🔐 <b>GÜVENLİK</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Şifreleme:</b> AES-256 (Fernet)\n"
-            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
-            "• <b>Kurucu ID:</b> <code>{owner}</code>\n"
-            "• <b>Motor Durumu:</b> <code>{status}</code>\n"
+            "▸ <b>Şifreleme:</b> AES-256 (Fernet)\n"
+            "▸ <b>Kayma:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Kurucu ID:</b> <code>{owner}</code>\n"
+            "▸ <b>Motor:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_pause": "🛑 Durdur / Aç",
-        "btn_export": "📥 Anahtarları İndir (JSON)",
-        "export_warn": "🔐 <b>Kurucu Yedeği</b> — Çevrimdışı saklayın ve mesajı silin.",
+        "btn_export": "📥 Anahtarlar (JSON)",
+        "export_warn": "🔐 <b>Anahtar Yedeği</b> — Çevrimdışı saklayın ve silin.",
         "alert_tx": (
-            "📡 <b>$QUANT TRANSFER UYARISI</b>\n"
-            "• <b>Yön:</b> {kind}\n"
-            "• <b>Miktar:</b> <code>{amount:,.2f} $QUANT</code>\n"
-            "• <b>Cüzdan:</b> <code>{wallet}</code>\n"
-            "• <b>İşlem:</b> <a href=\"https://bscscan.com/tx/{tx}\">BscScan</a>"
+            "📡 <b>$QUANT UYARI</b>\n"
+            "▸ <b>Tür:</b> {kind}\n"
+            "▸ <b>Miktar:</b> <code>{amount:,.2f} $QUANT</code>\n"
+            "▸ <b>Cüzdan:</b> <code>{wallet}</code>\n"
+            "▸ <b>İşlem:</b> <a href=\"https://bscscan.com/tx/{tx}\">BscScan</a>"
         ),
     },
 }
@@ -932,28 +961,28 @@ async def build_intel_report() -> str:
     notes = []
     if liq < 5000:
         notes.append(
-            "• <b>Thin Liquidity:</b> Pool under $5k; size orders carefully."
+            "▸ <b>Thin Liquidity:</b> Pool under $5k; size orders carefully."
             if lang == "en"
-            else "• <b>Düşük Likidite:</b> Havuz 5.000$ altında; işlem boyutuna dikkat edin."
+            else "▸ <b>Düşük Likidite:</b> Havuz 5.000$ altında; işlem boyutuna dikkat edin."
         )
     else:
         notes.append(
-            "• <b>Liquidity:</b> Healthy depth for steady scaling."
+            "▸ <b>Liquidity:</b> Healthy depth for steady scaling."
             if lang == "en"
-            else "• <b>Likidite:</b> Düzenli büyüme için yeterli derinlik."
+            else "▸ <b>Likidite:</b> Düzenli büyüme için yeterli derinlik."
         )
 
     if sells > buys * 1.4 and sells > 5:
         notes.append(
-            "• <b>Sell Pressure:</b> Sells outpace buys over 24h."
+            "▸ <b>Sell Pressure:</b> Sells outpace buys over 24h."
             if lang == "en"
-            else "• <b>Satış Baskısı:</b> Son 24 saatte satışlar alımlardan fazla."
+            else "▸ <b>Satış Baskısı:</b> Son 24 saatte satışlar alımlardan fazla."
         )
     else:
         notes.append(
-            "• <b>Order Flow:</b> Balanced to buyer-favored activity."
+            "▸ <b>Order Flow:</b> Balanced to buyer-favored activity."
             if lang == "en"
-            else "• <b>Emir Akışı:</b> Dengeli veya alıcı ağırlıklı görünüm."
+            else "▸ <b>Emir Akışı:</b> Dengeli veya alıcı ağırlıklı görünüm."
         )
 
     return t("intel_report").format(
@@ -1023,6 +1052,32 @@ def render_welcome() -> str:
     )
 
 
+async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYPE):
+    caption = render_welcome()
+    kb = main_menu_kb()
+    if LOGO_PATH and os.path.isfile(LOGO_PATH):
+        with open(LOGO_PATH, "rb") as logo_file:
+            await target_message.reply_photo(
+                photo=logo_file,
+                caption=caption,
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
+    else:
+        await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
+
+
+async def show_main_menu(query, context: ContextTypes.DEFAULT_TYPE):
+    if getattr(query.message, "photo", None):
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        await send_welcome_message(query.message, context)
+    else:
+        await query.edit_message_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+
+
 def render_master_view() -> tuple[str, InlineKeyboardMarkup]:
     master, bnb_bal, _, q_bal, _ = get_master_balances()
     if not master:
@@ -1078,7 +1133,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(t("unauthorized"), parse_mode="HTML")
         return
     context.user_data.clear()
-    await update.message.reply_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+    await send_welcome_message(update.message, context)
 
 
 async def wallets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1142,7 +1197,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "main_menu":
         context.user_data.clear()
-        await query.edit_message_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+        await show_main_menu(query, context)
 
     elif data == "menu_master":
         context.user_data.clear()
@@ -1227,12 +1282,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "toggle_lang":
         cur = get_setting("lang", "en")
         set_setting("lang", "tr" if cur == "en" else "en")
-        await query.edit_message_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+        await show_main_menu(query, context)
 
     elif data == "toggle_monitor":
         cur = get_setting("monitor", "ON")
         set_setting("monitor", "OFF" if cur == "ON" else "ON")
-        await query.edit_message_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+        await show_main_menu(query, context)
 
     elif data == "menu_wallets":
         await query.edit_message_text(render_wallets_text(), reply_markup=wallet_menu_kb(), parse_mode="HTML")
@@ -1593,7 +1648,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await update.message.reply_text("⚠️ Invalid format. Tap a button in the menu to try again.")
     except ValueError:
-        await update.message.reply_text("⚠️ Invalid input. Check your private key or number and try again.", parse_mode="HTML")
+        await update.message.reply_text("⚠️ Invalid input. Check your entry and try again.", parse_mode="HTML")
 
 
 def ensure_event_loop():
