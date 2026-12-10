@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 from web3 import Web3
 from eth_account import Account
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import Conflict
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -36,6 +37,8 @@ QUANT_CA = Web3.to_checksum_address(
 )
 BSC_RPC_URL = os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/").strip()
 SLIPPAGE_BPS = max(10, min(4900, int(os.getenv("SLIPPAGE_BPS", "500"))))
+BATCH_SIZE = max(1, min(100, int(os.getenv("BATCH_SIZE", "25"))))
+BATCH_PAUSE_SEC = max(0.2, float(os.getenv("BATCH_PAUSE_SEC", "1.2")))
 
 raw_master_key = os.getenv("MASTER_KEY", "").strip()
 if raw_master_key:
@@ -75,6 +78,28 @@ ERC20_ABI = json.loads("""[
 router_contract = w3.eth.contract(address=PANCAKE_V2_ROUTER, abi=ROUTER_ABI)
 token_contract = w3.eth.contract(address=QUANT_CA, abi=ERC20_ABI)
 
+# Deduplicated error tracker so loops never flood server logs
+_last_error_sig = ""
+_last_error_ts = 0.0
+_suppressed_error_cnt = 0
+
+
+def log_dedup_error(tag: str, err: Exception):
+    global _last_error_sig, _last_error_ts, _suppressed_error_cnt
+    msg = str(err).splitlines()[0][:180] if str(err) else "Unknown error"
+    sig = f"{tag}:{msg}"
+    now = time.time()
+    if sig == _last_error_sig and (now - _last_error_ts) < 20.0:
+        _suppressed_error_cnt += 1
+        return
+    if _suppressed_error_cnt > 0:
+        logger.warning(f"[{tag}] Suppressed {_suppressed_error_cnt} identical errors.")
+        _suppressed_error_cnt = 0
+    _last_error_sig = sig
+    _last_error_ts = now
+    logger.error(f"{tag}: {msg}")
+
+
 # ================= BILINGUAL ENGINE (EN / TR) =================
 STRINGS = {
     "en": {
@@ -94,6 +119,7 @@ STRINGS = {
         "btn_wallets": "👛 Wallets ({count}/1000)",
         "btn_trade": "⚡ Buy / Sell",
         "btn_intel": "🧠 Market Intel",
+        "btn_pnl": "📊 Live & PnL",
         "btn_monitor": "📡 Alerts: {status}",
         "btn_security": "🔐 Security",
         "btn_lang": "🌐 EN / TR",
@@ -195,6 +221,7 @@ STRINGS = {
             "▸ <b>1.</b> Wallet count\n"
             "▸ <b>2.</b> Wallet selection\n"
             "▸ <b>3.</b> USD amount (Buy) or % (Sell)\n"
+            "▸ <b>Batch Size:</b> <code>{batch}</code> wallets/group\n"
             "▸ <b>Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -245,6 +272,7 @@ STRINGS = {
             "▸ <b>Spend:</b> <code>${usd:.2f} USD</code>\n"
             "▸ <b>Est. BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
             "▸ <b>Per Wallet:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "▸ <b>Groups:</b> <code>{groups}</code> (up to <code>{batch}</code>/group)\n"
             "▸ <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -253,18 +281,31 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "▸ <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
             "▸ <b>Sell Share:</b> <code>{pct}%</code> $QUANT/wallet\n"
+            "▸ <b>Groups:</b> <code>{groups}</code> (up to <code>{batch}</code>/group)\n"
             "▸ <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_approve": "✅ Execute",
         "btn_cancel": "❌ Cancel",
-        "exec_start": "⏳ Executing on <b>{count}</b> wallets...",
+        "exec_start": "⏳ Starting group-by-group execution on <b>{count}</b> wallets (<code>{groups}</code> groups)...",
+        "insufficient_fund_up": (
+            "💸 <b>INSUFFICIENT BNB — FUND UP REQUIRED</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Funded Wallets:</b> <code>0/{total}</code> ready\n"
+            "▸ <b>Needed / Wallet:</b> <code>{need_bnb:.5f} BNB</code> (~<code>${need_usd:.2f}</code>)\n"
+            "▸ <b>Master BNB:</b> <code>{master_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Fund your Master/target wallets or reduce buy size/wallet count, then try again.</i>"
+        ),
         "exec_done": (
             "✅ <b>EXECUTION COMPLETE</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Groups Run:</b> <code>{groups_done}/{groups_total}</code>\n"
             "▸ <b>Success:</b> <code>{ok}/{total}</code>\n"
-            "▸ <b>Skipped/Failed:</b> <code>{fail}</code>\n"
+            "▸ <b>Skipped (Low BNB):</b> <code>{low_bnb}</code>\n"
+            "▸ <b>Other Failed:</b> <code>{fail}</code>\n"
             "▸ <b>Tx:</b> {tx_link}\n"
+            "{fund_note}"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "intel_loading": "🧠 Loading <code>$QUANT</code> market data...",
@@ -280,11 +321,29 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<b>Notes</b>\n{assessment}"
         ),
+        "pnl_loading": "📊 Calculating <code>$QUANT</code> live info, progress &amp; PnL...",
+        "pnl_report": (
+            "📊 <b>ALFAQUANT LIVE &amp; PnL</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Live Price:</b> <code>${price:.8f}</code>\n"
+            "▸ <b>MCap / Liq:</b> <code>${mcap:,.0f}</code> / <code>${liq:,.0f}</code>\n"
+            "▸ <b>Vault Progress:</b> <code>{holders}/{wallets}</code> holding\n"
+            "▸ <b>Vault $QUANT:</b> <code>{vault_quant:,.2f}</code> (<code>${vault_usd:,.2f}</code>)\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Total Buy Cost:</b> <code>${buy_usd:,.2f}</code>\n"
+            "▸ <b>Realized Sells:</b> <code>${sell_usd:,.2f}</code>\n"
+            "▸ <b>Unrealized Value:</b> <code>${vault_usd:,.2f}</code>\n"
+            "▸ <b>Net PnL:</b> <code>{pnl_sign}${pnl_usd:,.2f}</code> (<code>{pnl_pct:+.2f}%</code>)\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<b>Price Trend (Recent Snapshots)</b>\n<pre>{chart}</pre>"
+        ),
+        "btn_refresh_pnl": "🔄 Refresh PnL",
         "security_menu": (
             "🔐 <b>SECURITY</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "▸ <b>Vault Cipher:</b> AES-256 (Fernet)\n"
             "▸ <b>Slippage:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Batch Size:</b> <code>{batch}</code>\n"
             "▸ <b>Owner ID:</b> <code>{owner}</code>\n"
             "▸ <b>Engine:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -317,6 +376,7 @@ STRINGS = {
         "btn_wallets": "👛 Cüzdanlar ({count}/1000)",
         "btn_trade": "⚡ Al / Sat",
         "btn_intel": "🧠 Piyasa",
+        "btn_pnl": "📊 Canlı & PnL",
         "btn_monitor": "📡 Uyarı: {status}",
         "btn_security": "🔐 Güvenlik",
         "btn_lang": "🌐 EN / TR",
@@ -418,6 +478,7 @@ STRINGS = {
             "▸ <b>1.</b> Cüzdan adedi\n"
             "▸ <b>2.</b> Seçim yöntemi\n"
             "▸ <b>3.</b> USD tutarı (Al) veya % (Sat)\n"
+            "▸ <b>Grup Boyutu:</b> <code>{batch}</code> cüzdan/grup\n"
             "▸ <b>Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -468,6 +529,7 @@ STRINGS = {
             "▸ <b>Tutar:</b> <code>${usd:.2f} USD</code>\n"
             "▸ <b>Tahmini BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
             "▸ <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "▸ <b>Gruplar:</b> <code>{groups}</code> (en fazla <code>{batch}</code>/grup)\n"
             "▸ <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -476,18 +538,31 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "▸ <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
             "▸ <b>Satış:</b> Cüzdan başı <code>%{pct}</code> $QUANT\n"
+            "▸ <b>Gruplar:</b> <code>{groups}</code> (en fazla <code>{batch}</code>/grup)\n"
             "▸ <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_approve": "✅ Onayla",
         "btn_cancel": "❌ İptal",
-        "exec_start": "⏳ <b>{count}</b> cüzdanda çalıştırılıyor...",
+        "exec_start": "⏳ <b>{count}</b> cüzdanda grup grup (<code>{groups}</code> grup) çalıştırılıyor...",
+        "insufficient_fund_up": (
+            "💸 <b>YETERSİZ BNB — BAKİYE YÜKLEYİN</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Hazır Cüzdan:</b> <code>0/{total}</code>\n"
+            "▸ <b>Cüzdan Başı Gerekli:</b> <code>{need_bnb:.5f} BNB</code> (~<code>${need_usd:.2f}</code>)\n"
+            "▸ <b>Ana Cüzdan BNB:</b> <code>{master_bnb:.5f} BNB</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>➜ Cüzdanlara BNB yükleyin veya tutarı/cüzdan sayısını azaltıp tekrar deneyin.</i>"
+        ),
         "exec_done": (
             "✅ <b>İŞLEM TAMAMLANDI</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Grup:</b> <code>{groups_done}/{groups_total}</code>\n"
             "▸ <b>Başarılı:</b> <code>{ok}/{total}</code>\n"
-            "▸ <b>Atlanan/Hata:</b> <code>{fail}</code>\n"
+            "▸ <b>Düşük BNB Atlanan:</b> <code>{low_bnb}</code>\n"
+            "▸ <b>Diğer Hata:</b> <code>{fail}</code>\n"
             "▸ <b>İşlem:</b> {tx_link}\n"
+            "{fund_note}"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "intel_loading": "🧠 <code>$QUANT</code> piyasa verileri çekiliyor...",
@@ -503,11 +578,29 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<b>Notlar</b>\n{assessment}"
         ),
+        "pnl_loading": "📊 <code>$QUANT</code> canlı veri, ilerleme ve PnL hesaplanıyor...",
+        "pnl_report": (
+            "📊 <b>ALFAQUANT CANLI &amp; PnL</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Canlı Fiyat:</b> <code>${price:.8f}</code>\n"
+            "▸ <b>MCap / Likidite:</b> <code>${mcap:,.0f}</code> / <code>${liq:,.0f}</code>\n"
+            "▸ <b>Kasa İlerlemesi:</b> <code>{holders}/{wallets}</code> bakiye tutuyor\n"
+            "▸ <b>Kasa $QUANT:</b> <code>{vault_quant:,.2f}</code> (<code>${vault_usd:,.2f}</code>)\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "▸ <b>Toplam Alım Maliyeti:</b> <code>${buy_usd:,.2f}</code>\n"
+            "▸ <b>Gerçekleşen Satış:</b> <code>${sell_usd:,.2f}</code>\n"
+            "▸ <b>Açık Pozisyon Değeri:</b> <code>${vault_usd:,.2f}</code>\n"
+            "▸ <b>Net PnL:</b> <code>{pnl_sign}${pnl_usd:,.2f}</code> (<code>{pnl_pct:+.2f}%</code>)\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<b>Fiyat Grafiği (Son Kayıtlar)</b>\n<pre>{chart}</pre>"
+        ),
+        "btn_refresh_pnl": "🔄 PnL Yenile",
         "security_menu": (
             "🔐 <b>GÜVENLİK</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "▸ <b>Şifreleme:</b> AES-256 (Fernet)\n"
             "▸ <b>Kayma:</b> <code>{slippage:.2f}%</code>\n"
+            "▸ <b>Grup Boyutu:</b> <code>{batch}</code>\n"
             "▸ <b>Kurucu ID:</b> <code>{owner}</code>\n"
             "▸ <b>Motor:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -544,6 +637,24 @@ def init_db():
             value TEXT NOT NULL
         )"""
     )
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS trade_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            side TEXT NOT NULL,
+            usd_val REAL NOT NULL,
+            bnb_val REAL NOT NULL,
+            wallets_ok INTEGER NOT NULL,
+            tx_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )"""
+    )
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS price_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            price_usd REAL NOT NULL,
+            recorded_at INTEGER NOT NULL
+        )"""
+    )
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('lang', 'en')")
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('monitor', 'ON')")
     c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('paused', 'ACTIVE')")
@@ -566,6 +677,76 @@ def set_setting(key: str, value: str):
     c.execute("REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
     conn.commit()
     conn.close()
+
+
+def record_trade_event(side: str, usd_val: float, bnb_val: float, wallets_ok: int, tx_hash: str):
+    if wallets_ok <= 0:
+        return
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO trade_ledger (side, usd_val, bnb_val, wallets_ok, tx_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (side, float(usd_val), float(bnb_val), int(wallets_ok), tx_hash or "", int(time.time())),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_ledger_totals() -> tuple[float, float]:
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT COALESCE(SUM(usd_val), 0) FROM trade_ledger WHERE side = 'BUY'")
+    buy_usd = float(c.fetchone()[0] or 0.0)
+    c.execute("SELECT COALESCE(SUM(usd_val), 0) FROM trade_ledger WHERE side = 'SELL'")
+    sell_usd = float(c.fetchone()[0] or 0.0)
+    conn.close()
+    return buy_usd, sell_usd
+
+
+def record_price_point(price_usd: float):
+    if price_usd <= 0:
+        return
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT price_usd, recorded_at FROM price_history ORDER BY id DESC LIMIT 1")
+    last = c.fetchone()
+    now = int(time.time())
+    if not last or (now - int(last[1])) >= 20 or abs(float(last[0]) - price_usd) / max(float(last[0]), 1e-12) > 0.002:
+        c.execute("INSERT INTO price_history (price_usd, recorded_at) VALUES (?, ?)", (float(price_usd), now))
+        c.execute("DELETE FROM price_history WHERE id NOT IN (SELECT id FROM price_history ORDER BY id DESC LIMIT 20)")
+        conn.commit()
+    conn.close()
+
+
+def get_price_history(limit: int = 12) -> list[float]:
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT price_usd FROM price_history ORDER BY id DESC LIMIT ?", (limit,))
+    rows = c.fetchall()
+    conn.close()
+    return [float(r[0]) for r in reversed(rows) if float(r[0]) > 0]
+
+
+def render_ascii_chart(values: list[float], height: int = 6) -> str:
+    if len(values) < 2:
+        return "Collecting snapshots... check again soon."
+    lo = min(values)
+    hi = max(values)
+    span = hi - lo if hi > lo else max(hi * 0.01, 1e-9)
+    bars = " .:-=+*#%@"
+    lines = []
+    for row in range(height - 1, -1, -1):
+        thresh = lo + (row / max(1, height - 1)) * span
+        chars = []
+        for v in values:
+            if v >= thresh:
+                idx = min(len(bars) - 1, int(((v - lo) / span) * (len(bars) - 1)))
+                chars.append(bars[max(1, idx)])
+            else:
+                chars.append(" ")
+        lines.append("".join(chars))
+    lines.append(f"L:${lo:.6f}  H:${hi:.6f}")
+    return "\n".join(lines)
 
 
 def get_wallet_count() -> int:
@@ -655,6 +836,17 @@ def slippage_pct() -> float:
     return SLIPPAGE_BPS / 100.0
 
 
+def group_count(total_items: int) -> int:
+    if total_items <= 0:
+        return 0
+    return (total_items + BATCH_SIZE - 1) // BATCH_SIZE
+
+
+def iter_groups(items: list, size: int = BATCH_SIZE):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
 def quote_min_out(amount_in_wei: int, path: list[str]) -> int:
     if amount_in_wei <= 0:
         raise ValueError("Amount in must be positive")
@@ -689,8 +881,8 @@ def resolve_selected_wallets(draft: dict, holding_only: bool = False):
             try:
                 if token_contract.functions.balanceOf(addr).call() > 0:
                     pool.append((idx, wid, addr, pk))
-            except Exception:
-                pass
+            except Exception as err:
+                log_dedup_error("Holding check", err)
     else:
         if len(all_wallets) < count:
             generate_wallets(count - len(all_wallets))
@@ -724,13 +916,25 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(t("btn_trade"), callback_data="menu_trade"),
-            InlineKeyboardButton(t("btn_intel"), callback_data="menu_intel"),
+            InlineKeyboardButton(t("btn_pnl"), callback_data="menu_pnl"),
         ],
         [
+            InlineKeyboardButton(t("btn_intel"), callback_data="menu_intel"),
             InlineKeyboardButton(t("btn_monitor").format(status=mon), callback_data="toggle_monitor"),
-            InlineKeyboardButton(t("btn_lang"), callback_data="toggle_lang"),
         ],
-        [InlineKeyboardButton(t("btn_security"), callback_data="menu_security")],
+        [
+            InlineKeyboardButton(t("btn_lang"), callback_data="toggle_lang"),
+            InlineKeyboardButton(t("btn_security"), callback_data="menu_security"),
+        ],
+    ])
+
+
+def pnl_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(t("btn_refresh_pnl"), callback_data="menu_pnl"),
+            InlineKeyboardButton(t("btn_back"), callback_data="main_menu"),
+        ]
     ])
 
 
@@ -827,9 +1031,38 @@ async def get_bnb_usd_price() -> float:
                     price = float(data[0].get("priceUsd") or 0)
                     if price > 0:
                         return price
-    except Exception:
-        pass
+    except Exception as err:
+        log_dedup_error("BNB price fetch", err)
     return 600.0
+
+
+async def fetch_quant_market_snapshot() -> dict | None:
+    url = f"https://api.dexscreener.com/token-pairs/v1/bsc/{QUANT_CA}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=12) as resp:
+                data = await resp.json()
+        if not data or not isinstance(data, list):
+            return None
+        pair = max(data, key=lambda p: float((p.get("liquidity") or {}).get("usd", 0)))
+        price = float(pair.get("priceUsd") or 0)
+        if price > 0:
+            record_price_point(price)
+        return {
+            "price": price,
+            "price_raw": str(pair.get("priceUsd", "0")),
+            "mcap": float(pair.get("marketCap") or pair.get("fdv") or 0),
+            "liq": float((pair.get("liquidity") or {}).get("usd", 0)),
+            "vol24": float((pair.get("volume") or {}).get("h24", 0)),
+            "vol1": float((pair.get("volume") or {}).get("h1", 0)),
+            "buys": int(((pair.get("txns") or {}).get("h24") or {}).get("buys", 0)),
+            "sells": int(((pair.get("txns") or {}).get("h24") or {}).get("sells", 0)),
+            "chg1": float((pair.get("priceChange") or {}).get("h1", 0)),
+            "chg24": float((pair.get("priceChange") or {}).get("h24", 0)),
+        }
+    except Exception as err:
+        log_dedup_error("QUANT market fetch", err)
+        return None
 
 
 def get_master_balances():
@@ -960,35 +1193,19 @@ def swap_quant_for_bnb(priv_key: str, percent: int) -> str:
     return sign_and_send(priv_key, tx)
 
 
-# ================= AI MARKET INTELLIGENCE =================
+# ================= AI MARKET INTELLIGENCE & PnL =================
 async def build_intel_report() -> str:
     lang = get_setting("lang", "en")
-    url = f"https://api.dexscreener.com/token-pairs/v1/bsc/{QUANT_CA}"
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url, timeout=12) as resp:
-            data = await resp.json()
-
-    if not data or not isinstance(data, list):
+    snap = await fetch_quant_market_snapshot()
+    if not snap:
         return (
             "⚠️ No active DEX pair data found yet for <code>$QUANT</code>."
             if lang == "en"
             else "⚠️ <code>$QUANT</code> için henüz aktif DEX havuz verisi bulunamadı."
         )
 
-    pair = max(data, key=lambda p: float((p.get("liquidity") or {}).get("usd", 0)))
-    price = html.escape(str(pair.get("priceUsd", "0")))
-    mcap = float(pair.get("marketCap") or pair.get("fdv") or 0)
-    liq = float((pair.get("liquidity") or {}).get("usd", 0))
-    vol24 = float((pair.get("volume") or {}).get("h24", 0))
-    vol1 = float((pair.get("volume") or {}).get("h1", 0))
-    tx24 = (pair.get("txns") or {}).get("h24", {})
-    buys = int(tx24.get("buys", 0))
-    sells = int(tx24.get("sells", 0))
-    chg1 = float((pair.get("priceChange") or {}).get("h1", 0))
-    chg24 = float((pair.get("priceChange") or {}).get("h24", 0))
-
     notes = []
-    if liq < 5000:
+    if snap["liq"] < 5000:
         notes.append(
             "▸ <b>Thin Liquidity:</b> Pool under $5k; size orders carefully."
             if lang == "en"
@@ -1001,7 +1218,7 @@ async def build_intel_report() -> str:
             else "▸ <b>Likidite:</b> Düzenli büyüme için yeterli derinlik."
         )
 
-    if sells > buys * 1.4 and sells > 5:
+    if snap["sells"] > snap["buys"] * 1.4 and snap["sells"] > 5:
         notes.append(
             "▸ <b>Sell Pressure:</b> Sells outpace buys over 24h."
             if lang == "en"
@@ -1015,16 +1232,64 @@ async def build_intel_report() -> str:
         )
 
     return t("intel_report").format(
+        price=html.escape(snap["price_raw"]),
+        mcap=snap["mcap"],
+        liq=snap["liq"],
+        vol24=snap["vol24"],
+        vol1=snap["vol1"],
+        buys=snap["buys"],
+        sells=snap["sells"],
+        chg1=snap["chg1"],
+        chg24=snap["chg24"],
+        assessment="\n".join(notes),
+    )
+
+
+async def build_pnl_report() -> str:
+    snap = await fetch_quant_market_snapshot()
+    price = snap["price"] if snap else 0.0
+    mcap = snap["mcap"] if snap else 0.0
+    liq = snap["liq"] if snap else 0.0
+
+    def scan_vault_holdings():
+        wallets = get_wallets(limit=1000)
+        if not wallets:
+            return 0, 0, 0.0
+        decimals = token_contract.functions.decimals().call()
+        holders = 0
+        total_raw = 0
+        for _, addr, _ in wallets:
+            try:
+                bal = token_contract.functions.balanceOf(addr).call()
+                if bal > 0:
+                    holders += 1
+                    total_raw += bal
+            except Exception as err:
+                log_dedup_error("PnL balance scan", err)
+        return holders, len(wallets), total_raw / (10 ** decimals)
+
+    holders, total_wallets, vault_quant = await asyncio.to_thread(scan_vault_holdings)
+    vault_usd = vault_quant * price
+    buy_usd, sell_usd = get_ledger_totals()
+    net_pnl = (sell_usd + vault_usd) - buy_usd
+    pnl_pct = (net_pnl / buy_usd * 100.0) if buy_usd > 0 else 0.0
+    pnl_sign = "+" if net_pnl >= 0 else "-"
+    chart_text = render_ascii_chart(get_price_history(12))
+
+    return t("pnl_report").format(
         price=price,
         mcap=mcap,
         liq=liq,
-        vol24=vol24,
-        vol1=vol1,
-        buys=buys,
-        sells=sells,
-        chg1=chg1,
-        chg24=chg24,
-        assessment="\n".join(notes),
+        holders=holders,
+        wallets=total_wallets,
+        vault_quant=vault_quant,
+        vault_usd=vault_usd,
+        buy_usd=buy_usd,
+        sell_usd=sell_usd,
+        pnl_sign=pnl_sign,
+        pnl_usd=abs(net_pnl),
+        pnl_pct=pnl_pct,
+        chart=html.escape(chart_text),
     )
 
 
@@ -1071,11 +1336,7 @@ async def surveillance_job(context: ContextTypes.DEFAULT_TYPE):
             )
         set_setting("last_block", str(latest))
     except Exception as e:
-        err_str = str(e)
-        if "-32005" in err_str or "limit exceeded" in err_str.lower():
-            logger.debug(f"Surveillance RPC rate-limited: {e}")
-        else:
-            logger.warning(f"Surveillance poll skipped: {e}")
+        log_dedup_error("Surveillance poll", e)
 
 
 # ================= DASHBOARD RENDERERS =================
@@ -1103,7 +1364,7 @@ async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYP
                 )
             return
         except Exception as e:
-            logger.warning(f"Local logo send failed: {e}")
+            log_dedup_error("Local logo send", e)
 
     if LOGO_URL:
         try:
@@ -1115,7 +1376,7 @@ async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYP
             )
             return
         except Exception as e:
-            logger.warning(f"Remote LOGO_URL send failed: {e}")
+            log_dedup_error("Remote LOGO_URL send", e)
 
     await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
 
@@ -1218,7 +1479,7 @@ async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_founder(update):
         return
     await update.message.reply_text(
-        t("trade_menu").format(slippage=slippage_pct()),
+        t("trade_menu").format(slippage=slippage_pct(), batch=BATCH_SIZE),
         reply_markup=trade_menu_kb(),
         parse_mode="HTML",
     )
@@ -1230,6 +1491,14 @@ async def market_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text(t("intel_loading"), parse_mode="HTML")
     report = await build_intel_report()
     await msg.edit_text(report, reply_markup=main_menu_kb(), parse_mode="HTML")
+
+
+async def pnl_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_founder(update):
+        return
+    msg = await update.message.reply_text(t("pnl_loading"), parse_mode="HTML")
+    report = await build_pnl_report()
+    await msg.edit_text(report, reply_markup=pnl_kb(), parse_mode="HTML")
 
 
 async def alerts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1246,6 +1515,7 @@ async def security_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = t("security_menu").format(
         owner=OWNER_ID,
         slippage=slippage_pct(),
+        batch=BATCH_SIZE,
         status=get_setting("paused", "ACTIVE"),
     )
     await update.message.reply_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
@@ -1346,7 +1616,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 disable_web_page_preview=True,
             )
         except Exception as e:
-            logger.error(f"Master withdraw error: {e}")
+            log_dedup_error("Master withdraw", e)
             await query.message.reply_text(
                 f"⚠️ Withdrawal failed: <code>{html.escape(str(e))}</code>",
                 reply_markup=master_menu_kb(True),
@@ -1391,14 +1661,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             master_addr = wallets[0][1]
             ok_cnt = 0
             gas_cost = 21000 * w3.eth.gas_price
-            for _, addr, pk in wallets[1:]:
-                try:
-                    bal = w3.eth.get_balance(addr)
-                    if bal > gas_cost * 2:
-                        send_bnb_tx(pk, master_addr, bal - gas_cost)
-                        ok_cnt += 1
-                except Exception:
-                    pass
+            for grp in iter_groups(wallets[1:], BATCH_SIZE):
+                for _, addr, pk in grp:
+                    try:
+                        bal = w3.eth.get_balance(addr)
+                        if bal > gas_cost * 2:
+                            send_bnb_tx(pk, master_addr, bal - gas_cost)
+                            ok_cnt += 1
+                    except Exception as err:
+                        log_dedup_error("Sweep", err)
+                time.sleep(min(BATCH_PAUSE_SEC, 0.8))
             return ok_cnt, master_addr
 
         ok, master_addr = await asyncio.to_thread(run_sweep)
@@ -1416,7 +1688,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await edit_or_reply_text(
             query,
-            t("trade_menu").format(slippage=slippage_pct()),
+            t("trade_menu").format(slippage=slippage_pct(), batch=BATCH_SIZE),
             reply_markup=trade_menu_kb(),
             parse_mode="HTML",
         )
@@ -1457,7 +1729,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not pending:
             await edit_or_reply_text(
                 query,
-                t("trade_menu").format(slippage=slippage_pct()),
+                t("trade_menu").format(slippage=slippage_pct(), batch=BATCH_SIZE),
                 reply_markup=trade_menu_kb(),
                 parse_mode="HTML",
             )
@@ -1465,6 +1737,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if pending["type"] == "BUY":
             each_bnb = pending["each_bnb"]
+            each_usd = pending.get("each_usd", 0.0)
             targets = await asyncio.to_thread(resolve_selected_wallets, pending, False)
             if not targets:
                 await edit_or_reply_text(query, "⚠️ No wallets available.", reply_markup=trade_menu_kb())
@@ -1473,49 +1746,141 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not all_wallets:
                 await edit_or_reply_text(query, t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
                 return
-            master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
-            await edit_or_reply_text(query, t("exec_start").format(count=len(targets)), parse_mode="HTML")
 
-            def run_batch_buy():
+            master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
+            groups = list(iter_groups(targets, BATCH_SIZE))
+            await edit_or_reply_text(
+                query,
+                t("exec_start").format(count=len(targets), groups=len(groups)),
+                parse_mode="HTML",
+            )
+
+            def precheck_and_fund_group(grp):
                 gas_buffer = w3.to_wei(Decimal("0.0015"), "ether")
                 each_wei = w3.to_wei(Decimal(str(round(each_bnb, 8))), "ether")
+                min_needed = each_wei + gas_buffer
                 nonce = w3.eth.get_transaction_count(master_addr, "pending")
                 master_bal_wei = w3.eth.get_balance(master_addr)
-                reserved_master_wei = 0
-                funded_cnt = 0
+                reserved_wei = 0
+                funded_any = False
+                ready = []
+                low_bnb = 0
 
-                for _, addr, _ in targets:
-                    if addr.lower() == master_addr.lower():
-                        continue
+                for wid, addr, pk in grp:
                     try:
                         cur_bal = w3.eth.get_balance(addr)
-                        needed = (each_wei + gas_buffer) - cur_bal
-                        if needed > 0:
-                            if master_bal_wei - reserved_master_wei > needed + (25000 * w3.eth.gas_price):
-                                send_bnb_tx(master_pk, addr, needed, nonce=nonce)
+                        if cur_bal < min_needed and addr.lower() != master_addr.lower():
+                            deficit = min_needed - cur_bal
+                            avail_master = master_bal_wei - reserved_wei - (25000 * w3.eth.gas_price)
+                            if avail_master >= deficit:
+                                send_bnb_tx(master_pk, addr, deficit, nonce=nonce)
                                 nonce += 1
-                                reserved_master_wei += needed + (21000 * w3.eth.gas_price)
-                                funded_cnt += 1
+                                reserved_wei += deficit + (21000 * w3.eth.gas_price)
+                                funded_any = True
+                                cur_bal = w3.eth.get_balance(addr)
+                        if cur_bal >= min_needed:
+                            ready.append((wid, addr, pk))
+                        else:
+                            low_bnb += 1
                     except Exception as err:
-                        logger.error(f"Auto-fund error on {addr}: {err}")
+                        low_bnb += 1
+                        log_dedup_error("Batch balance check", err)
 
-                if funded_cnt > 0:
-                    time.sleep(3.0)
+                master_bnb_left = float(w3.from_wei(max(0, w3.eth.get_balance(master_addr)), "ether"))
+                return ready, low_bnb, funded_any, master_bnb_left
 
-                ok_cnt, fail_cnt, latest_hash = 0, 0, ""
-                for _, _, pk in targets:
+            def run_group_swaps(ready_wallets):
+                ok_c, fail_c, tx_h = 0, 0, ""
+                for _, _, pk in ready_wallets:
                     try:
-                        latest_hash = swap_bnb_for_quant(pk, each_bnb)
-                        ok_cnt += 1
-                        time.sleep(random.uniform(0.7, 1.8))
+                        tx_h = swap_bnb_for_quant(pk, each_bnb)
+                        ok_c += 1
+                        time.sleep(random.uniform(0.4, 1.0))
                     except Exception as err:
-                        fail_cnt += 1
-                        logger.error(f"Selective buy error: {err}")
-                return ok_cnt, fail_cnt, latest_hash
+                        fail_c += 1
+                        log_dedup_error("Selective buy", err)
+                return ok_c, fail_c, tx_h
 
-            ok, fail, last_tx = await asyncio.to_thread(run_batch_buy)
+            total_ok, total_low_bnb, total_fail, last_tx = 0, 0, 0, ""
+            first_ready, first_low, _, master_bnb_rem = await asyncio.to_thread(precheck_and_fund_group, groups[0])
+
+            # Early fund-up message when 0 wallets across the batch can afford swap + gas
+            if len(groups) == 1 and len(first_ready) == 0:
+                need_bnb = each_bnb + 0.0015
+                await query.message.reply_text(
+                    t("insufficient_fund_up").format(
+                        total=len(targets),
+                        need_bnb=need_bnb,
+                        need_usd=each_usd,
+                        master_bnb=master_bnb_rem,
+                    ),
+                    reply_markup=main_menu_kb(),
+                    parse_mode="HTML",
+                )
+                return
+
+            groups_done = 0
+            for idx, grp in enumerate(groups):
+                if idx == 0:
+                    ready, low_c, funded_any, _ = first_ready, first_low, False, master_bnb_rem
+                else:
+                    ready, low_c, funded_any, _ = await asyncio.to_thread(precheck_and_fund_group, grp)
+                if funded_any:
+                    await asyncio.sleep(2.5)
+
+                total_low_bnb += low_c
+                ok_g, fail_g, tx_g = await asyncio.to_thread(run_group_swaps, ready)
+                total_ok += ok_g
+                total_fail += fail_g
+                if tx_g:
+                    last_tx = tx_g
+                groups_done += 1
+
+                if len(groups) > 1 and (groups_done % 2 == 0 or groups_done == len(groups)):
+                    try:
+                        await query.message.edit_text(
+                            f"⏳ Group <code>{groups_done}/{len(groups)}</code> · OK: <code>{total_ok}</code> · Low BNB: <code>{total_low_bnb}</code>",
+                            parse_mode="HTML",
+                        )
+                    except Exception:
+                        pass
+
+                if groups_done < len(groups):
+                    await asyncio.sleep(BATCH_PAUSE_SEC)
+
+            if total_ok == 0 and total_low_bnb > 0:
+                need_bnb = each_bnb + 0.0015
+                _, m_bnb, _, _, _ = await asyncio.to_thread(get_master_balances)
+                await query.message.reply_text(
+                    t("insufficient_fund_up").format(
+                        total=len(targets),
+                        need_bnb=need_bnb,
+                        need_usd=each_usd,
+                        master_bnb=m_bnb,
+                    ),
+                    reply_markup=main_menu_kb(),
+                    parse_mode="HTML",
+                )
+                return
+
+            if total_ok > 0:
+                record_trade_event("BUY", total_ok * each_usd, total_ok * each_bnb, total_ok, last_tx)
+
+            fund_note = ""
+            if total_low_bnb > 0:
+                fund_note = f"\n<i>➜ {total_low_bnb} wallet(s) skipped due to low BNB — fund up to include them.</i>"
+
             await query.message.reply_text(
-                t("exec_done").format(ok=ok, total=len(targets), fail=fail, tx_link=format_tx_link(last_tx)),
+                t("exec_done").format(
+                    groups_done=groups_done,
+                    groups_total=len(groups),
+                    ok=total_ok,
+                    total=len(targets),
+                    low_bnb=total_low_bnb,
+                    fail=total_fail,
+                    tx_link=format_tx_link(last_tx),
+                    fund_note=fund_note,
+                ),
                 reply_markup=main_menu_kb(),
                 parse_mode="HTML",
                 disable_web_page_preview=True,
@@ -1524,27 +1889,94 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif pending["type"] == "SELL":
             pct = pending["pct"]
             holding = await asyncio.to_thread(resolve_selected_wallets, pending, True)
-            await edit_or_reply_text(query, t("exec_start").format(count=len(holding)), parse_mode="HTML")
+            if not holding:
+                await edit_or_reply_text(
+                    query,
+                    "⚠️ No selected wallets hold <code>$QUANT</code>.",
+                    reply_markup=trade_menu_kb(),
+                    parse_mode="HTML",
+                )
+                return
 
-            def run_batch_sell():
-                ok_cnt, fail_cnt, latest_hash = 0, 0, ""
-                for _, _, pk in holding:
+            groups = list(iter_groups(holding, BATCH_SIZE))
+            await edit_or_reply_text(
+                query,
+                t("exec_start").format(count=len(holding), groups=len(groups)),
+                parse_mode="HTML",
+            )
+
+            snap = await fetch_quant_market_snapshot()
+            cur_price = snap["price"] if snap else 0.0
+
+            def run_sell_group(grp):
+                ok_c, low_c, fail_c, tx_h = 0, 0, 0, ""
+                gas_price = w3.eth.gas_price
+                for _, addr, pk in grp:
                     try:
-                        latest_hash = swap_quant_for_bnb(pk, pct)
-                        ok_cnt += 1
-                        time.sleep(random.uniform(0.7, 1.8))
+                        if w3.eth.get_balance(addr) < 80000 * gas_price:
+                            low_c += 1
+                            continue
+                        tx_h = swap_quant_for_bnb(pk, pct)
+                        ok_c += 1
+                        time.sleep(random.uniform(0.4, 1.0))
                     except Exception as err:
-                        fail_cnt += 1
-                        logger.error(f"Selective sell error: {err}")
-                return ok_cnt, fail_cnt, latest_hash
+                        if "insufficient" in str(err).lower():
+                            low_c += 1
+                        else:
+                            fail_c += 1
+                        log_dedup_error("Selective sell", err)
+                return ok_c, low_c, fail_c, tx_h
 
-            ok, fail, last_tx = await asyncio.to_thread(run_batch_sell)
+            total_ok, total_low_bnb, total_fail, last_tx = 0, 0, 0, ""
+            groups_done = 0
+            for grp in groups:
+                ok_g, low_g, fail_g, tx_g = await asyncio.to_thread(run_sell_group, grp)
+                total_ok += ok_g
+                total_low_bnb += low_g
+                total_fail += fail_g
+                if tx_g:
+                    last_tx = tx_g
+                groups_done += 1
+                if len(groups) > 1 and (groups_done % 2 == 0 or groups_done == len(groups)):
+                    try:
+                        await query.message.edit_text(
+                            f"⏳ Group <code>{groups_done}/{len(groups)}</code> · OK: <code>{total_ok}</code> · Low BNB: <code>{total_low_bnb}</code>",
+                            parse_mode="HTML",
+                        )
+                    except Exception:
+                        pass
+                if groups_done < len(groups):
+                    await asyncio.sleep(BATCH_PAUSE_SEC)
+
+            if total_ok > 0 and cur_price > 0:
+                # Approximate realized USD from sold share at current spot
+                approx_usd = total_ok * (pct / 100.0) * cur_price
+                record_trade_event("SELL", approx_usd, 0.0, total_ok, last_tx)
+
+            fund_note = ""
+            if total_low_bnb > 0:
+                fund_note = f"\n<i>➜ {total_low_bnb} wallet(s) need BNB for gas — fund up to sell.</i>"
+
             await query.message.reply_text(
-                t("exec_done").format(ok=ok, total=len(holding), fail=fail, tx_link=format_tx_link(last_tx)),
+                t("exec_done").format(
+                    groups_done=groups_done,
+                    groups_total=len(groups),
+                    ok=total_ok,
+                    total=len(holding),
+                    low_bnb=total_low_bnb,
+                    fail=total_fail,
+                    tx_link=format_tx_link(last_tx),
+                    fund_note=fund_note,
+                ),
                 reply_markup=main_menu_kb(),
                 parse_mode="HTML",
                 disable_web_page_preview=True,
             )
+
+    elif data == "menu_pnl":
+        await edit_or_reply_text(query, t("pnl_loading"), parse_mode="HTML")
+        report = await build_pnl_report()
+        await query.message.reply_text(report, reply_markup=pnl_kb(), parse_mode="HTML")
 
     elif data == "menu_intel":
         await edit_or_reply_text(query, t("intel_loading"), parse_mode="HTML")
@@ -1555,6 +1987,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = t("security_menu").format(
             owner=OWNER_ID,
             slippage=slippage_pct(),
+            batch=BATCH_SIZE,
             status=get_setting("paused", "ACTIVE"),
         )
         await edit_or_reply_text(query, text, reply_markup=security_menu_kb(), parse_mode="HTML")
@@ -1565,6 +1998,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = t("security_menu").format(
             owner=OWNER_ID,
             slippage=slippage_pct(),
+            batch=BATCH_SIZE,
             status=get_setting("paused", "ACTIVE"),
         )
         await edit_or_reply_text(query, text, reply_markup=security_menu_kb(), parse_mode="HTML")
@@ -1682,6 +2116,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "custom_ids": draft.get("custom_ids", []),
                 "total_bnb": total_bnb,
                 "each_bnb": each_bnb,
+                "each_usd": each_usd,
             }
             msg = t("confirm_buy").format(
                 count=count,
@@ -1690,6 +2125,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 total_bnb=total_bnb,
                 each_bnb=each_bnb,
                 each_usd=each_usd,
+                groups=group_count(count),
+                batch=BATCH_SIZE,
                 slippage=slippage_pct(),
             )
             await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
@@ -1711,6 +2148,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 count=count,
                 mode_label=mode_label,
                 pct=pct,
+                groups=group_count(count),
+                batch=BATCH_SIZE,
                 slippage=slippage_pct(),
             )
             await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
@@ -1728,13 +2167,15 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 wei_each = w3.to_wei(Decimal(str(bnb_each)), "ether")
                 nonce = w3.eth.get_transaction_count(master_addr, "pending")
                 ok_cnt = 0
-                for _, addr, _ in wallets[1:]:
-                    try:
-                        send_bnb_tx(master_pk, addr, wei_each, nonce=nonce)
-                        nonce += 1
-                        ok_cnt += 1
-                    except Exception as err:
-                        logger.error(f"Disperse error: {err}")
+                for grp in iter_groups(wallets[1:], BATCH_SIZE):
+                    for _, addr, _ in grp:
+                        try:
+                            send_bnb_tx(master_pk, addr, wei_each, nonce=nonce)
+                            nonce += 1
+                            ok_cnt += 1
+                        except Exception as err:
+                            log_dedup_error("Disperse", err)
+                    time.sleep(min(BATCH_PAUSE_SEC, 0.8))
                 return ok_cnt
 
             ok = await asyncio.to_thread(run_disperse)
@@ -1751,7 +2192,10 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    logger.error("Unhandled Telegram update error", exc_info=context.error)
+    if isinstance(context.error, Conflict):
+        log_dedup_error("Telegram getUpdates Conflict", context.error)
+        return
+    log_dedup_error("Telegram update error", context.error)
 
 
 def ensure_event_loop():
@@ -1769,6 +2213,7 @@ def main():
     app.add_handler(CommandHandler("wallets", wallets_cmd))
     app.add_handler(CommandHandler("trade", trade_cmd))
     app.add_handler(CommandHandler("market", market_cmd))
+    app.add_handler(CommandHandler("pnl", pnl_cmd))
     app.add_handler(CommandHandler("alerts", alerts_cmd))
     app.add_handler(CommandHandler("security", security_cmd))
     app.add_handler(CommandHandler("language", language_cmd))
@@ -1780,7 +2225,7 @@ def main():
     else:
         logger.warning("JobQueue unavailable; install python-telegram-bot[job-queue] for alerts.")
     logger.info("AlfaQuant AI Private System running...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
 if __name__ == "__main__":
