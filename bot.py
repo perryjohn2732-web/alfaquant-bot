@@ -29,25 +29,32 @@ logging.basicConfig(
 logger = logging.getLogger("AlfaQuantBot")
 
 # ================= CONFIGURATION =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 QUANT_CA = Web3.to_checksum_address(
-    os.getenv("QUANT_CA", "0x397397895FAC99De11F5893bc46E32324D313D92")
+    os.getenv("QUANT_CA", "0x397397895FAC99De11F5893bc46E32324D313D92").strip()
 )
-BSC_RPC_URL = os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/")
+BSC_RPC_URL = os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/").strip()
 SLIPPAGE_BPS = max(10, min(4900, int(os.getenv("SLIPPAGE_BPS", "500"))))
-MASTER_KEY = os.getenv("MASTER_KEY", Fernet.generate_key().decode()).encode()
+
+raw_master_key = os.getenv("MASTER_KEY", "").strip()
+if raw_master_key:
+    MASTER_KEY = raw_master_key.encode()
+else:
+    MASTER_KEY = Fernet.generate_key()
+    logger.warning("MASTER_KEY not set in env; generated ephemeral key for this run.")
 cipher = Fernet(MASTER_KEY)
 
 # BNB Chain Mainnet Constants
+CHAIN_ID = 56
 WBNB_ADDRESS = Web3.to_checksum_address("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c")
 PANCAKE_V2_ROUTER = Web3.to_checksum_address("0x10ED43C718714eb63d5aa57b78b54704e256024e")
 MAX_WALLETS = 1000
 DB_PATH = "alfaquant_vault.db"
-LOGO_PATH = os.getenv("LOGO_PATH", "logo.png")
+LOGO_PATH = os.getenv("LOGO_PATH", "logo.png").strip()
 LOGO_URL = os.getenv("LOGO_URL", "https://imglink.cc/cdn/zD1yGg0IxQ.jpeg").strip()
 
-w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL, request_kwargs={"timeout": 15}))
+w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL, request_kwargs={"timeout": 20}))
 
 ROUTER_ABI = json.loads("""[
     {"inputs":[{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"address[]","name":"path","type":"address[]"}],"name":"getAmountsOut","outputs":[{"internalType":"uint256[]","name":"amounts","type":"uint256[]"}],"stateMutability":"view","type":"function"},
@@ -648,14 +655,13 @@ def slippage_pct() -> float:
     return SLIPPAGE_BPS / 100.0
 
 
-def calc_min_out(amount_in_wei: int, path: list[str]) -> int:
-    try:
-        amounts = router_contract.functions.getAmountsOut(amount_in_wei, path).call()
-        if amounts and len(amounts) >= 2 and amounts[-1] > 0:
-            return (amounts[-1] * (10000 - SLIPPAGE_BPS)) // 10000
-    except Exception as e:
-        logger.warning(f"getAmountsOut fallback used: {e}")
-    return 0
+def quote_min_out(amount_in_wei: int, path: list[str]) -> int:
+    if amount_in_wei <= 0:
+        raise ValueError("Amount in must be positive")
+    amounts = router_contract.functions.getAmountsOut(amount_in_wei, path).call()
+    if not amounts or len(amounts) < 2 or amounts[-1] <= 0:
+        raise RuntimeError("PancakeSwap V2 quote returned zero output; pool may not exist or lack liquidity")
+    return (amounts[-1] * (10000 - SLIPPAGE_BPS)) // 10000
 
 
 def is_founder(update: Update) -> bool:
@@ -679,27 +685,32 @@ def resolve_selected_wallets(draft: dict, holding_only: bool = False):
 
     if holding_only:
         pool = []
-        for wid, addr, pk in all_wallets:
+        for idx, (wid, addr, pk) in enumerate(all_wallets, start=1):
             try:
                 if token_contract.functions.balanceOf(addr).call() > 0:
-                    pool.append((wid, addr, pk))
+                    pool.append((idx, wid, addr, pk))
             except Exception:
                 pass
     else:
         if len(all_wallets) < count:
             generate_wallets(count - len(all_wallets))
             all_wallets = get_wallets(limit=1000)
-        pool = all_wallets
+        pool = [(idx, wid, addr, pk) for idx, (wid, addr, pk) in enumerate(all_wallets, start=1)]
 
     if mode == "custom" and custom_ids:
         id_set = set(custom_ids)
-        picked = [w for w in pool if w[0] in id_set][:count]
-        return picked if picked else pool[:count]
+        picked = [
+            (wid, addr, pk)
+            for slot_idx, wid, addr, pk in pool
+            if (wid in id_set or slot_idx in id_set)
+        ][:count]
+        return picked if picked else [(wid, addr, pk) for _, wid, addr, pk in pool[:count]]
+
     if mode == "random":
-        if len(pool) <= count:
-            return pool
-        return random.sample(pool, count)
-    return pool[:count]
+        chosen = random.sample(pool, min(count, len(pool)))
+        return [(wid, addr, pk) for _, wid, addr, pk in chosen]
+
+    return [(wid, addr, pk) for _, wid, addr, pk in pool[:count]]
 
 
 # ================= KEYBOARDS =================
@@ -813,7 +824,9 @@ async def get_bnb_usd_price() -> float:
             async with session.get(url, timeout=8) as resp:
                 data = await resp.json()
                 if isinstance(data, list) and data:
-                    return float(data[0].get("priceUsd", 600.0))
+                    price = float(data[0].get("priceUsd") or 0)
+                    if price > 0:
+                        return price
     except Exception:
         pass
     return 600.0
@@ -832,21 +845,30 @@ def get_master_balances():
     return (master_id, master_addr, master_pk), bnb_float, q_raw, q_float, decimals
 
 
+def sign_and_send(priv_key: str, tx: dict) -> str:
+    signed = w3.eth.account.sign_transaction(tx, priv_key)
+    tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+    norm_hash = tx_hash if tx_hash.startswith("0x") else f"0x{tx_hash}"
+    receipt = w3.eth.wait_for_transaction_receipt(norm_hash, timeout=90)
+    if receipt is None or receipt.get("status") != 1:
+        raise RuntimeError(f"Transaction reverted on-chain: {norm_hash}")
+    return norm_hash
+
+
 def send_bnb_tx(priv_key: str, to_addr: str, amount_wei: int, nonce: int = None) -> str:
     acct = Account.from_key(priv_key)
     if nonce is None:
         nonce = w3.eth.get_transaction_count(acct.address, "pending")
     gas_price = w3.eth.gas_price
     tx = {
-        "chainId": 56,
+        "chainId": CHAIN_ID,
         "nonce": nonce,
         "to": Web3.to_checksum_address(to_addr),
         "value": amount_wei,
         "gas": 21000,
         "gasPrice": gas_price,
     }
-    signed = w3.eth.account.sign_transaction(tx, priv_key)
-    return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+    return sign_and_send(priv_key, tx)
 
 
 def transfer_quant_tx(priv_key: str, to_addr: str, amount_raw: int, nonce: int = None) -> str:
@@ -857,36 +879,41 @@ def transfer_quant_tx(priv_key: str, to_addr: str, amount_raw: int, nonce: int =
     tx = token_contract.functions.transfer(
         Web3.to_checksum_address(to_addr), amount_raw
     ).build_transaction({
-        "chainId": 56,
+        "chainId": CHAIN_ID,
         "from": acct.address,
-        "gas": 90000,
+        "gas": 100000,
         "gasPrice": gas_price,
         "nonce": nonce,
     })
-    signed = w3.eth.account.sign_transaction(tx, priv_key)
-    return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+    return sign_and_send(priv_key, tx)
 
 
 def swap_bnb_for_quant(priv_key: str, bnb_amount: float) -> str:
     acct = Account.from_key(priv_key)
     amount_in = w3.to_wei(Decimal(str(round(bnb_amount, 8))), "ether")
-    path = [WBNB_ADDRESS, QUANT_CA]
-    min_out = calc_min_out(amount_in, path)
-    nonce = w3.eth.get_transaction_count(acct.address, "pending")
+    if amount_in <= 0:
+        raise ValueError("Buy amount too small")
+    bnb_bal = w3.eth.get_balance(acct.address)
     gas_price = w3.eth.gas_price
+    est_gas_cost = 320000 * gas_price
+    if bnb_bal < amount_in + est_gas_cost:
+        raise RuntimeError("Insufficient BNB for swap + gas")
+
+    path = [WBNB_ADDRESS, QUANT_CA]
+    min_out = quote_min_out(amount_in, path)
+    nonce = w3.eth.get_transaction_count(acct.address, "pending")
     deadline = int(time.time()) + 300
     tx = router_contract.functions.swapExactETHForTokensSupportingFeeOnTransferTokens(
         min_out, path, acct.address, deadline
     ).build_transaction({
-        "chainId": 56,
+        "chainId": CHAIN_ID,
         "from": acct.address,
         "value": amount_in,
-        "gas": 300000,
+        "gas": 320000,
         "gasPrice": gas_price,
         "nonce": nonce,
     })
-    signed = w3.eth.account.sign_transaction(tx, priv_key)
-    return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+    return sign_and_send(priv_key, tx)
 
 
 def swap_quant_for_bnb(priv_key: str, percent: int) -> str:
@@ -898,38 +925,39 @@ def swap_quant_for_bnb(priv_key: str, percent: int) -> str:
     if sell_amount <= 0:
         raise ValueError("Sell amount zero")
 
-    path = [QUANT_CA, WBNB_ADDRESS]
-    min_bnb_out = calc_min_out(sell_amount, path)
     gas_price = w3.eth.gas_price
+    bnb_bal = w3.eth.get_balance(acct.address)
+    if bnb_bal < 80000 * gas_price:
+        raise RuntimeError("Insufficient BNB for gas on sell")
+
+    path = [QUANT_CA, WBNB_ADDRESS]
+    min_bnb_out = quote_min_out(sell_amount, path)
     nonce = w3.eth.get_transaction_count(acct.address, "pending")
     allowance = token_contract.functions.allowance(acct.address, PANCAKE_V2_ROUTER).call()
     if allowance < sell_amount:
         app_tx = token_contract.functions.approve(
             PANCAKE_V2_ROUTER, 2**256 - 1
         ).build_transaction({
-            "chainId": 56,
+            "chainId": CHAIN_ID,
             "from": acct.address,
-            "gas": 70000,
+            "gas": 80000,
             "gasPrice": gas_price,
             "nonce": nonce,
         })
-        signed_app = w3.eth.account.sign_transaction(app_tx, priv_key)
-        w3.eth.send_raw_transaction(signed_app.raw_transaction)
+        sign_and_send(priv_key, app_tx)
         nonce += 1
-        time.sleep(2)
 
     deadline = int(time.time()) + 300
     tx = router_contract.functions.swapExactTokensForETHSupportingFeeOnTransferTokens(
         sell_amount, min_bnb_out, path, acct.address, deadline
     ).build_transaction({
-        "chainId": 56,
+        "chainId": CHAIN_ID,
         "from": acct.address,
-        "gas": 320000,
+        "gas": 340000,
         "gasPrice": gas_price,
         "nonce": nonce,
     })
-    signed = w3.eth.account.sign_transaction(tx, priv_key)
-    return w3.eth.send_raw_transaction(signed.raw_transaction).hex()
+    return sign_and_send(priv_key, tx)
 
 
 # ================= AI MARKET INTELLIGENCE =================
@@ -1006,15 +1034,17 @@ async def surveillance_job(context: ContextTypes.DEFAULT_TYPE):
         return
     last_block = int(get_setting("last_block", "0"))
     try:
-        latest = w3.eth.block_number
+        latest = await asyncio.to_thread(lambda: w3.eth.block_number)
         if last_block == 0:
             set_setting("last_block", str(latest))
             return
         if latest <= last_block:
             return
-        from_blk = max(last_block + 1, latest - 15)
-        logs = token_contract.events.Transfer().get_logs(from_block=from_blk, to_block=latest)
-        decimals = token_contract.functions.decimals().call()
+        from_blk = max(last_block + 1, latest - 10)
+        logs = await asyncio.to_thread(
+            lambda: token_contract.events.Transfer().get_logs(from_block=from_blk, to_block=latest)
+        )
+        decimals = await asyncio.to_thread(lambda: token_contract.functions.decimals().call())
         for ev in logs:
             amt = ev["args"]["value"] / (10 ** decimals)
             if amt <= 0:
@@ -1057,22 +1087,31 @@ async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYP
     caption = render_welcome()
     kb = main_menu_kb()
     if LOGO_PATH and os.path.isfile(LOGO_PATH):
-        with open(LOGO_PATH, "rb") as logo_file:
+        try:
+            with open(LOGO_PATH, "rb") as logo_file:
+                await target_message.reply_photo(
+                    photo=logo_file,
+                    caption=caption,
+                    reply_markup=kb,
+                    parse_mode="HTML",
+                )
+            return
+        except Exception as e:
+            logger.warning(f"Local logo send failed: {e}")
+
+    if LOGO_URL:
+        try:
             await target_message.reply_photo(
-                photo=logo_file,
+                photo=LOGO_URL,
                 caption=caption,
                 reply_markup=kb,
                 parse_mode="HTML",
             )
-    elif LOGO_URL:
-        await target_message.reply_photo(
-            photo=LOGO_URL,
-            caption=caption,
-            reply_markup=kb,
-            parse_mode="HTML",
-        )
-    else:
-        await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
+            return
+        except Exception as e:
+            logger.warning(f"Remote LOGO_URL send failed: {e}")
+
+    await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
 
 
 async def show_main_menu(query, context: ContextTypes.DEFAULT_TYPE):
@@ -1173,7 +1212,7 @@ async def alerts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     cur = get_setting("monitor", "ON")
     set_setting("monitor", "OFF" if cur == "ON" else "ON")
-    await update.message.reply_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+    await send_welcome_message(update.message, context)
 
 
 async def security_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1192,7 +1231,7 @@ async def language_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     cur = get_setting("lang", "en")
     set_setting("lang", "tr" if cur == "en" else "en")
-    await update.message.reply_text(render_welcome(), reply_markup=main_menu_kb(), parse_mode="HTML")
+    await send_welcome_message(update.message, context)
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1209,7 +1248,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "menu_master":
         context.user_data.clear()
-        text, kb = render_master_view()
+        text, kb = await asyncio.to_thread(render_master_view)
         await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
 
     elif data == "create_master_wallet":
@@ -1225,7 +1264,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if get_setting("paused", "ACTIVE") != "ACTIVE":
             await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
-        master, _, _, _, _ = get_master_balances()
+        master, _, _, _, _ = await asyncio.to_thread(get_master_balances)
         if not master:
             await query.edit_message_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
             return
@@ -1237,9 +1276,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
         pending = context.user_data.pop("pending_withdraw", None)
-        master, _, q_raw, _, decimals = get_master_balances()
+        master, _, q_raw, _, decimals = await asyncio.to_thread(get_master_balances)
         if not pending or not master:
-            text, kb = render_master_view()
+            text, kb = await asyncio.to_thread(render_master_view)
             await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
             return
 
@@ -1247,45 +1286,47 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         master_addr, master_pk = master[1], master[2]
         await query.edit_message_text("⏳ Withdrawing Master Wallet funds to main wallet...", parse_mode="HTML")
 
-        nonce = w3.eth.get_transaction_count(master_addr, "pending")
-        sent_q_float = 0.0
-        sent_bnb_float = 0.0
-        last_tx = ""
-
-        try:
+        def run_withdraw():
+            nonlocal_sent_q = 0.0
+            nonlocal_sent_bnb = 0.0
+            nonlocal_last_tx = ""
+            nonce = w3.eth.get_transaction_count(master_addr, "pending")
             if q_raw > 0:
                 tx_q = transfer_quant_tx(master_pk, dest, q_raw, nonce=nonce)
-                last_tx = tx_q
-                sent_q_float = q_raw / (10 ** decimals)
+                nonlocal_last_tx = tx_q
+                nonlocal_sent_q = q_raw / (10 ** decimals)
                 nonce += 1
-                await asyncio.sleep(2.0)
-        except Exception as e:
-            logger.error(f"Master QUANT withdraw error: {e}")
-
-        try:
             gas_price = w3.eth.gas_price
             gas_reserve = 21000 * gas_price * 2
             cur_bnb_wei = w3.eth.get_balance(master_addr)
             sendable_wei = cur_bnb_wei - gas_reserve
             if sendable_wei > 0:
                 tx_b = send_bnb_tx(master_pk, dest, sendable_wei, nonce=nonce)
-                last_tx = tx_b
-                sent_bnb_float = float(w3.from_wei(sendable_wei, "ether"))
-        except Exception as e:
-            logger.error(f"Master BNB withdraw error: {e}")
+                nonlocal_last_tx = tx_b
+                nonlocal_sent_bnb = float(w3.from_wei(sendable_wei, "ether"))
+            return nonlocal_sent_q, nonlocal_sent_bnb, nonlocal_last_tx
 
-        done_msg = t("withdraw_done").format(
-            dest=dest,
-            qbal=sent_q_float,
-            bnb=sent_bnb_float,
-            tx_link=format_tx_link(last_tx),
-        )
-        await query.message.reply_text(
-            done_msg,
-            reply_markup=master_menu_kb(True),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
+        try:
+            sent_q_float, sent_bnb_float, last_tx = await asyncio.to_thread(run_withdraw)
+            done_msg = t("withdraw_done").format(
+                dest=dest,
+                qbal=sent_q_float,
+                bnb=sent_bnb_float,
+                tx_link=format_tx_link(last_tx),
+            )
+            await query.message.reply_text(
+                done_msg,
+                reply_markup=master_menu_kb(True),
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+        except Exception as e:
+            logger.error(f"Master withdraw error: {e}")
+            await query.message.reply_text(
+                f"⚠️ Withdrawal failed: <code>{html.escape(str(e))}</code>",
+                reply_markup=master_menu_kb(True),
+                parse_mode="HTML",
+            )
 
     elif data == "toggle_lang":
         cur = get_setting("lang", "en")
@@ -1298,7 +1339,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_main_menu(query, context)
 
     elif data == "menu_wallets":
-        await query.edit_message_text(render_wallets_text(), reply_markup=wallet_menu_kb(), parse_mode="HTML")
+        txt = await asyncio.to_thread(render_wallets_text)
+        await query.edit_message_text(txt, reply_markup=wallet_menu_kb(), parse_mode="HTML")
 
     elif data.startswith("gen_"):
         n = int(data.split("_")[1])
@@ -1319,18 +1361,22 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(wallets) < 2:
             await query.edit_message_text("⚠️ Need at least 2 wallets.", reply_markup=wallet_menu_kb())
             return
-        master_addr = wallets[0][1]
-        ok = 0
-        gas_cost = 21000 * w3.eth.gas_price
-        for _, addr, pk in wallets[1:]:
-            try:
-                bal = w3.eth.get_balance(addr)
-                if bal > gas_cost * 2:
-                    send_bnb_tx(pk, master_addr, bal - gas_cost)
-                    ok += 1
-                    await asyncio.sleep(0.3)
-            except Exception:
-                pass
+
+        def run_sweep():
+            master_addr = wallets[0][1]
+            ok_cnt = 0
+            gas_cost = 21000 * w3.eth.gas_price
+            for _, addr, pk in wallets[1:]:
+                try:
+                    bal = w3.eth.get_balance(addr)
+                    if bal > gas_cost * 2:
+                        send_bnb_tx(pk, master_addr, bal - gas_cost)
+                        ok_cnt += 1
+                except Exception:
+                    pass
+            return ok_cnt, master_addr
+
+        ok, master_addr = await asyncio.to_thread(run_sweep)
         await query.edit_message_text(
             f"🧹 Swept BNB from <b>{ok}</b> wallets to Master (<code>{master_addr[:8]}...</code>).",
             reply_markup=wallet_menu_kb(),
@@ -1391,7 +1437,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if pending["type"] == "BUY":
             each_bnb = pending["each_bnb"]
-            targets = resolve_selected_wallets(pending, holding_only=False)
+            targets = await asyncio.to_thread(resolve_selected_wallets, pending, False)
             if not targets:
                 await query.edit_message_text("⚠️ No wallets available.", reply_markup=trade_menu_kb())
                 return
@@ -1402,37 +1448,44 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
             await query.edit_message_text(t("exec_start").format(count=len(targets)), parse_mode="HTML")
 
-            gas_buffer = w3.to_wei(Decimal("0.0015"), "ether")
-            each_wei = w3.to_wei(Decimal(str(round(each_bnb, 8))), "ether")
-            nonce = w3.eth.get_transaction_count(master_addr, "pending")
-            funded_any = False
-            for _, addr, _ in targets:
-                if addr.lower() == master_addr.lower():
-                    continue
-                try:
-                    cur_bal = w3.eth.get_balance(addr)
-                    needed = (each_wei + gas_buffer) - cur_bal
-                    if needed > 0:
-                        send_bnb_tx(master_pk, addr, needed, nonce=nonce)
-                        nonce += 1
-                        funded_any = True
-                        await asyncio.sleep(0.4)
-                except Exception as e:
-                    logger.error(f"Auto-fund error on {addr}: {e}")
+            def run_batch_buy():
+                gas_buffer = w3.to_wei(Decimal("0.0015"), "ether")
+                each_wei = w3.to_wei(Decimal(str(round(each_bnb, 8))), "ether")
+                nonce = w3.eth.get_transaction_count(master_addr, "pending")
+                master_bal_wei = w3.eth.get_balance(master_addr)
+                reserved_master_wei = 0
+                funded_cnt = 0
 
-            if funded_any:
-                await asyncio.sleep(4.5)
+                for _, addr, _ in targets:
+                    if addr.lower() == master_addr.lower():
+                        continue
+                    try:
+                        cur_bal = w3.eth.get_balance(addr)
+                        needed = (each_wei + gas_buffer) - cur_bal
+                        if needed > 0:
+                            if master_bal_wei - reserved_master_wei > needed + (25000 * w3.eth.gas_price):
+                                send_bnb_tx(master_pk, addr, needed, nonce=nonce)
+                                nonce += 1
+                                reserved_master_wei += needed + (21000 * w3.eth.gas_price)
+                                funded_cnt += 1
+                    except Exception as err:
+                        logger.error(f"Auto-fund error on {addr}: {err}")
 
-            ok, fail, last_tx = 0, 0, ""
-            for _, _, pk in targets:
-                try:
-                    last_tx = swap_bnb_for_quant(pk, each_bnb)
-                    ok += 1
-                    await asyncio.sleep(random.uniform(0.9, 2.4))
-                except Exception as e:
-                    fail += 1
-                    logger.error(f"Selective buy error: {e}")
+                if funded_cnt > 0:
+                    time.sleep(3.0)
 
+                ok_cnt, fail_cnt, latest_hash = 0, 0, ""
+                for _, _, pk in targets:
+                    try:
+                        latest_hash = swap_bnb_for_quant(pk, each_bnb)
+                        ok_cnt += 1
+                        time.sleep(random.uniform(0.7, 1.8))
+                    except Exception as err:
+                        fail_cnt += 1
+                        logger.error(f"Selective buy error: {err}")
+                return ok_cnt, fail_cnt, latest_hash
+
+            ok, fail, last_tx = await asyncio.to_thread(run_batch_buy)
             await query.message.reply_text(
                 t("exec_done").format(ok=ok, total=len(targets), fail=fail, tx_link=format_tx_link(last_tx)),
                 reply_markup=main_menu_kb(),
@@ -1442,18 +1495,22 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         elif pending["type"] == "SELL":
             pct = pending["pct"]
-            holding = resolve_selected_wallets(pending, holding_only=True)
+            holding = await asyncio.to_thread(resolve_selected_wallets, pending, True)
             await query.edit_message_text(t("exec_start").format(count=len(holding)), parse_mode="HTML")
-            ok, fail, last_tx = 0, 0, ""
-            for _, _, pk in holding:
-                try:
-                    last_tx = swap_quant_for_bnb(pk, pct)
-                    ok += 1
-                    await asyncio.sleep(random.uniform(0.9, 2.4))
-                except Exception as e:
-                    fail += 1
-                    logger.error(f"Selective sell error: {e}")
 
+            def run_batch_sell():
+                ok_cnt, fail_cnt, latest_hash = 0, 0, ""
+                for _, _, pk in holding:
+                    try:
+                        latest_hash = swap_quant_for_bnb(pk, pct)
+                        ok_cnt += 1
+                        time.sleep(random.uniform(0.7, 1.8))
+                    except Exception as err:
+                        fail_cnt += 1
+                        logger.error(f"Selective sell error: {err}")
+                return ok_cnt, fail_cnt, latest_hash
+
+            ok, fail, last_tx = await asyncio.to_thread(run_batch_sell)
             await query.message.reply_text(
                 t("exec_done").format(ok=ok, total=len(holding), fail=fail, tx_link=format_tx_link(last_tx)),
                 reply_markup=main_menu_kb(),
@@ -1526,11 +1583,13 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
             dest = Web3.to_checksum_address(raw_text)
-            master, bnb_bal, _, q_bal, _ = get_master_balances()
+            master, bnb_bal, _, q_bal, _ = await asyncio.to_thread(get_master_balances)
             if not master:
                 await update.message.reply_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
                 return
-            gas_cost_bnb = float(w3.from_wei(21000 * w3.eth.gas_price * 2, "ether"))
+            gas_cost_bnb = await asyncio.to_thread(
+                lambda: float(w3.from_wei(21000 * w3.eth.gas_price * 2, "ether"))
+            )
             est_bnb = max(0.0, bnb_bal - gas_cost_bnb)
             context.user_data["pending_withdraw"] = {"dest": dest}
             msg = t("confirm_withdraw").format(
@@ -1636,17 +1695,21 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_text("⚠️ Generate wallets first.", reply_markup=wallet_menu_kb())
                 return
             master_addr, master_pk = wallets[0][1], wallets[0][2]
-            wei_each = w3.to_wei(Decimal(str(bnb_each)), "ether")
-            nonce = w3.eth.get_transaction_count(master_addr, "pending")
-            ok = 0
-            for _, addr, _ in wallets[1:]:
-                try:
-                    send_bnb_tx(master_pk, addr, wei_each, nonce=nonce)
-                    nonce += 1
-                    ok += 1
-                    await asyncio.sleep(0.35)
-                except Exception as e:
-                    logger.error(f"Disperse error: {e}")
+
+            def run_disperse():
+                wei_each = w3.to_wei(Decimal(str(bnb_each)), "ether")
+                nonce = w3.eth.get_transaction_count(master_addr, "pending")
+                ok_cnt = 0
+                for _, addr, _ in wallets[1:]:
+                    try:
+                        send_bnb_tx(master_pk, addr, wei_each, nonce=nonce)
+                        nonce += 1
+                        ok_cnt += 1
+                    except Exception as err:
+                        logger.error(f"Disperse error: {err}")
+                return ok_cnt
+
+            ok = await asyncio.to_thread(run_disperse)
             await update.message.reply_text(
                 f"✅ Dispersed <code>{bnb_each} BNB</code> to <b>{ok}</b> wallets.",
                 reply_markup=wallet_menu_kb(),
@@ -1679,7 +1742,10 @@ def main():
     app.add_handler(CommandHandler("language", language_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
-    app.job_queue.run_repeating(surveillance_job, interval=25, first=10)
+    if app.job_queue is not None:
+        app.job_queue.run_repeating(surveillance_job, interval=25, first=10)
+    else:
+        logger.warning("JobQueue unavailable; install python-telegram-bot[job-queue] for alerts.")
     logger.info("AlfaQuant AI Private System running...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
