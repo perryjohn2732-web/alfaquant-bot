@@ -45,6 +45,7 @@ PANCAKE_V2_ROUTER = Web3.to_checksum_address("0x10ED43C718714eb63d5aa57b78b54704
 MAX_WALLETS = 1000
 DB_PATH = "alfaquant_vault.db"
 LOGO_PATH = os.getenv("LOGO_PATH", "logo.png")
+LOGO_URL = os.getenv("LOGO_URL", "https://imglink.cc/cdn/zD1yGg0IxQ.jpeg").strip()
 
 w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL, request_kwargs={"timeout": 15}))
 
@@ -1063,6 +1064,13 @@ async def send_welcome_message(target_message, context: ContextTypes.DEFAULT_TYP
                 reply_markup=kb,
                 parse_mode="HTML",
             )
+    elif LOGO_URL:
+        await target_message.reply_photo(
+            photo=LOGO_URL,
+            caption=caption,
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
     else:
         await target_message.reply_text(caption, reply_markup=kb, parse_mode="HTML")
 
