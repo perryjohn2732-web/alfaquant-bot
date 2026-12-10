@@ -35,6 +35,7 @@ QUANT_CA = Web3.to_checksum_address(
     os.getenv("QUANT_CA", "0x397397895FAC99De11F5893bc46E32324D313D92")
 )
 BSC_RPC_URL = os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/")
+SLIPPAGE_BPS = max(10, min(4900, int(os.getenv("SLIPPAGE_BPS", "500"))))  # 500 bps = 5%
 MASTER_KEY = os.getenv("MASTER_KEY", Fernet.generate_key().decode()).encode()
 cipher = Fernet(MASTER_KEY)
 
@@ -44,9 +45,10 @@ PANCAKE_V2_ROUTER = Web3.to_checksum_address("0x10ED43C718714eb63d5aa57b78b54704
 MAX_WALLETS = 1000
 DB_PATH = "alfaquant_vault.db"
 
-w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL))
+w3 = Web3(Web3.HTTPProvider(BSC_RPC_URL, request_kwargs={"timeout": 15}))
 
 ROUTER_ABI = json.loads("""[
+    {"inputs":[{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"address[]","name":"path","type":"address[]"}],"name":"getAmountsOut","outputs":[{"internalType":"uint256[]","name":"amounts","type":"uint256[]"}],"stateMutability":"view","type":"function"},
     {"inputs":[{"internalType":"uint256","name":"amountOutMin","type":"uint256"},{"internalType":"address[]","name":"path","type":"address[]"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"deadline","type":"uint256"}],"name":"swapExactETHForTokensSupportingFeeOnTransferTokens","outputs":[],"stateMutability":"payable","type":"function"},
     {"inputs":[{"internalType":"uint256","name":"amountIn","type":"uint256"},{"internalType":"uint256","name":"amountOutMin","type":"uint256"},{"internalType":"address[]","name":"path","type":"address[]"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"deadline","type":"uint256"}],"name":"swapExactTokensForETHSupportingFeeOnTransferTokens","outputs":[],"stateMutability":"nonpayable","type":"function"}
 ]""")
@@ -74,6 +76,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Token:</b> <code>$QUANT</code> · <code>{ca}</code>\n"
             "• <b>Vault:</b> <code>{count} / 1000</code> wallets\n"
+            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Engine:</b> <code>{status}</code> · <b>Alerts:</b> <code>{monitor}</code>\n"
             "• <b>Locale:</b> English 🇬🇧\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -87,6 +90,36 @@ STRINGS = {
         "btn_security": "🔐 Security",
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Dashboard",
+        "master_setup": (
+            "🏦 <b>MASTER WALLET SETUP (BNB CHAIN)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "No Master Wallet is set up yet.\n"
+            "Create a new BNB wallet now or import an existing private key.\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "btn_create_master": "✨ Create New BNB Wallet",
+        "btn_import_master": "📥 Import BNB Wallet",
+        "ask_import_key": (
+            "📥 <b>Import BNB Wallet</b>\n"
+            "Send the private key (<code>0x...</code> or 64 hex chars) for your BNB Master Wallet.\n"
+            "<i>Tip: Delete your message after importing for extra safety.</i>"
+        ),
+        "master_ready_created": (
+            "✅ <b>NEW BNB MASTER WALLET READY</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Address:</b> <code>{master}</code>\n"
+            "• <b>Network:</b> BNB Smart Chain (BSC)\n"
+            "• <b>Status:</b> Ready to fund &amp; trade\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "master_ready_imported": (
+            "✅ <b>BNB MASTER WALLET IMPORTED</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Address:</b> <code>{master}</code>\n"
+            "• <b>Network:</b> BNB Smart Chain (BSC)\n"
+            "• <b>Status:</b> Ready\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
         "master_menu": (
             "🏦 <b>MASTER WALLET (#1)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -95,15 +128,6 @@ STRINGS = {
             "• <b>$QUANT Balance:</b> <code>{qbal:,.2f} $QUANT</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<i>View live balances or withdraw everything to your main wallet.</i>"
-        ),
-        "master_empty": (
-            "🏦 <b>MASTER WALLET (#1)</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Status:</b> No wallets generated yet\n"
-            "• <b>BNB Balance:</b> <code>0.00000 BNB</code>\n"
-            "• <b>$QUANT Balance:</b> <code>0.00 $QUANT</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Generate wallets first to initialize Master Wallet #1.</i>"
         ),
         "btn_withdraw_main": "📤 Withdraw All to Main Wallet",
         "ask_withdraw_addr": (
@@ -157,6 +181,7 @@ STRINGS = {
             "• <b>Step 1:</b> Choose how many wallets to use\n"
             "• <b>Step 2:</b> Pick which wallets to select\n"
             "• <b>Step 3:</b> Enter USD amount (Buy) or % (Sell)\n"
+            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_batch_buy": "🟢 Buy $QUANT",
@@ -197,6 +222,7 @@ STRINGS = {
             "• <b>Total Spend:</b> <code>${usd:.2f} USD</code>\n"
             "• <b>Est. Total BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
             "• <b>Est. Per Wallet:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "• <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
@@ -204,6 +230,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Wallets:</b> <code>{count}</code> ({mode_label})\n"
             "• <b>Sell Share:</b> <code>{pct}%</code> $QUANT per wallet\n"
+            "• <b>Max Slippage:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Pacing:</b> Randomized delays\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -234,6 +261,7 @@ STRINGS = {
             "🔐 <b>SECURITY &amp; CUSTODY</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Cipher:</b> AES-256 (Fernet)\n"
+            "• <b>Slippage Cap:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Founder ID:</b> <code>{owner}</code>\n"
             "• <b>Engine State:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -257,6 +285,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Token:</b> <code>$QUANT</code> · <code>{ca}</code>\n"
             "• <b>Kasa:</b> <code>{count} / 1000</code> cüzdan\n"
+            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Motor:</b> <code>{status}</code> · <b>Uyarı:</b> <code>{monitor}</code>\n"
             "• <b>Dil:</b> Türkçe 🇹🇷\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -270,6 +299,36 @@ STRINGS = {
         "btn_security": "🔐 Güvenlik",
         "btn_lang": "🌐 EN / TR",
         "btn_back": "⬅️ Ana Panel",
+        "master_setup": (
+            "🏦 <b>ANA CÜZDAN KURULUMU (BNB CHAIN)</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Henüz bir Ana Cüzdan tanımlanmadı.\n"
+            "Yeni bir BNB cüzdanı oluşturun veya özel anahtar içe aktarın.\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "btn_create_master": "✨ Yeni BNB Cüzdan Oluştur",
+        "btn_import_master": "📥 BNB Cüzdan İçe Aktar",
+        "ask_import_key": (
+            "📥 <b>BNB Cüzdan İçe Aktar</b>\n"
+            "BNB Ana Cüzdanınız için özel anahtarı (<code>0x...</code> veya 64 hex karakter) gönderin.\n"
+            "<i>İpucu: Güvenlik için içe aktardıktan sonra mesajınızı silin.</i>"
+        ),
+        "master_ready_created": (
+            "✅ <b>YENİ BNB ANA CÜZDAN HAZIR</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Adres:</b> <code>{master}</code>\n"
+            "• <b>Ağ:</b> BNB Smart Chain (BSC)\n"
+            "• <b>Durum:</b> Fonlama ve işleme hazır\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
+        "master_ready_imported": (
+            "✅ <b>BNB ANA CÜZDAN İÇE AKTARILDI</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "• <b>Adres:</b> <code>{master}</code>\n"
+            "• <b>Ağ:</b> BNB Smart Chain (BSC)\n"
+            "• <b>Durum:</b> Hazır\n"
+            "━━━━━━━━━━━━━━━━━━━━"
+        ),
         "master_menu": (
             "🏦 <b>ANA CÜZDAN (#1)</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -278,15 +337,6 @@ STRINGS = {
             "• <b>$QUANT Bakiye:</b> <code>{qbal:,.2f} $QUANT</code>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "<i>Canlı bakiyeyi görün veya tümünü ana hesabınıza çekin.</i>"
-        ),
-        "master_empty": (
-            "🏦 <b>ANA CÜZDAN (#1)</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "• <b>Durum:</b> Henüz cüzdan oluşturulmadı\n"
-            "• <b>BNB Bakiye:</b> <code>0.00000 BNB</code>\n"
-            "• <b>$QUANT Bakiye:</b> <code>0.00 $QUANT</code>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>Ana Cüzdan #1'i başlatmak için önce cüzdan oluşturun.</i>"
         ),
         "btn_withdraw_main": "📤 Tümünü Ana Hesaba Çek",
         "ask_withdraw_addr": (
@@ -340,6 +390,7 @@ STRINGS = {
             "• <b>1. Adım:</b> Kaç cüzdan kullanılacağını girin\n"
             "• <b>2. Adım:</b> Cüzdan seçim yöntemini seçin\n"
             "• <b>3. Adım:</b> USD tutarı (Al) veya % (Sat) girin\n"
+            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "btn_batch_buy": "🟢 $QUANT Al",
@@ -380,6 +431,7 @@ STRINGS = {
             "• <b>Toplam Tutar:</b> <code>${usd:.2f} USD</code>\n"
             "• <b>Tahmini Toplam BNB:</b> <code>{total_bnb:.5f} BNB</code>\n"
             "• <b>Cüzdan Başı:</b> <code>{each_bnb:.5f} BNB</code> (~<code>${each_usd:.2f}</code>)\n"
+            "• <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
         "confirm_sell": (
@@ -387,6 +439,7 @@ STRINGS = {
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Cüzdan:</b> <code>{count}</code> ({mode_label})\n"
             "• <b>Satış Oranı:</b> Cüzdan başı <code>%{pct}</code> $QUANT\n"
+            "• <b>Maks. Kayma:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Hız:</b> Rastgele gecikmeli\n"
             "━━━━━━━━━━━━━━━━━━━━"
         ),
@@ -417,6 +470,7 @@ STRINGS = {
             "🔐 <b>GÜVENLİK VE KONTROL</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "• <b>Şifreleme:</b> AES-256 (Fernet)\n"
+            "• <b>Kayma Limiti:</b> <code>{slippage:.2f}%</code>\n"
             "• <b>Kurucu ID:</b> <code>{owner}</code>\n"
             "• <b>Motor Durumu:</b> <code>{status}</code>\n"
             "━━━━━━━━━━━━━━━━━━━━"
@@ -501,6 +555,40 @@ def get_wallets(limit: int = 1000, offset: int = 0):
     ]
 
 
+def create_or_set_master_wallet(priv_key_hex: str | None = None) -> tuple[int, str]:
+    if priv_key_hex:
+        clean = priv_key_hex.strip()
+        if not clean.startswith("0x"):
+            clean = f"0x{clean}"
+        acct = Account.from_key(clean)
+        raw_pk = acct.key.hex()
+    else:
+        acct = Account.create()
+        raw_pk = acct.key.hex()
+
+    enc = cipher.encrypt(raw_pk.encode()).decode()
+    now = int(time.time())
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT id, address FROM wallets ORDER BY id ASC LIMIT 1")
+    first = c.fetchone()
+    if first:
+        wid = first[0]
+        c.execute(
+            "UPDATE wallets SET address = ?, enc_key = ?, created_at = ? WHERE id = ?",
+            (acct.address, enc, now, wid),
+        )
+    else:
+        c.execute(
+            "INSERT INTO wallets (address, enc_key, created_at) VALUES (?, ?, ?)",
+            (acct.address, enc, now),
+        )
+        wid = c.lastrowid
+    conn.commit()
+    conn.close()
+    return wid, acct.address
+
+
 def generate_wallets(count: int) -> int:
     current = get_wallet_count()
     allowed = min(count, MAX_WALLETS - current)
@@ -524,6 +612,20 @@ def generate_wallets(count: int) -> int:
 def t(key: str) -> str:
     lang = get_setting("lang", "en")
     return STRINGS.get(lang, STRINGS["en"]).get(key, key)
+
+
+def slippage_pct() -> float:
+    return SLIPPAGE_BPS / 100.0
+
+
+def calc_min_out(amount_in_wei: int, path: list[str]) -> int:
+    try:
+        amounts = router_contract.functions.getAmountsOut(amount_in_wei, path).call()
+        if amounts and len(amounts) >= 2 and amounts[-1] > 0:
+            return (amounts[-1] * (10000 - SLIPPAGE_BPS)) // 10000
+    except Exception as e:
+        logger.warning(f"getAmountsOut fallback used: {e}")
+    return 0
 
 
 def is_founder(update: Update) -> bool:
@@ -588,6 +690,16 @@ def main_menu_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(t("btn_lang"), callback_data="toggle_lang"),
         ],
         [InlineKeyboardButton(t("btn_security"), callback_data="menu_security")],
+    ])
+
+
+def master_setup_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(t("btn_create_master"), callback_data="create_master_wallet"),
+            InlineKeyboardButton(t("btn_import_master"), callback_data="ask_import_master"),
+        ],
+        [InlineKeyboardButton(t("btn_back"), callback_data="main_menu")],
     ])
 
 
@@ -728,11 +840,13 @@ def transfer_quant_tx(priv_key: str, to_addr: str, amount_raw: int, nonce: int =
 def swap_bnb_for_quant(priv_key: str, bnb_amount: float) -> str:
     acct = Account.from_key(priv_key)
     amount_in = w3.to_wei(Decimal(str(round(bnb_amount, 8))), "ether")
+    path = [WBNB_ADDRESS, QUANT_CA]
+    min_out = calc_min_out(amount_in, path)
     nonce = w3.eth.get_transaction_count(acct.address, "pending")
     gas_price = w3.eth.gas_price
     deadline = int(time.time()) + 300
     tx = router_contract.functions.swapExactETHForTokensSupportingFeeOnTransferTokens(
-        0, [WBNB_ADDRESS, QUANT_CA], acct.address, deadline
+        min_out, path, acct.address, deadline
     ).build_transaction({
         "chainId": 56,
         "from": acct.address,
@@ -754,6 +868,8 @@ def swap_quant_for_bnb(priv_key: str, percent: int) -> str:
     if sell_amount <= 0:
         raise ValueError("Sell amount zero")
 
+    path = [QUANT_CA, WBNB_ADDRESS]
+    min_bnb_out = calc_min_out(sell_amount, path)
     gas_price = w3.eth.gas_price
     nonce = w3.eth.get_transaction_count(acct.address, "pending")
     allowance = token_contract.functions.allowance(acct.address, PANCAKE_V2_ROUTER).call()
@@ -774,7 +890,7 @@ def swap_quant_for_bnb(priv_key: str, percent: int) -> str:
 
     deadline = int(time.time()) + 300
     tx = router_contract.functions.swapExactTokensForETHSupportingFeeOnTransferTokens(
-        sell_amount, 0, [QUANT_CA, WBNB_ADDRESS], acct.address, deadline
+        sell_amount, min_bnb_out, path, acct.address, deadline
     ).build_transaction({
         "chainId": 56,
         "from": acct.address,
@@ -901,23 +1017,22 @@ def render_welcome() -> str:
     return t("welcome").format(
         ca=f"{QUANT_CA[:6]}...{QUANT_CA[-4:]}",
         count=get_wallet_count(),
+        slippage=slippage_pct(),
         status=get_setting("paused", "ACTIVE"),
         monitor=get_setting("monitor", "ON"),
     )
 
 
-def render_master_text() -> tuple[str, bool]:
+def render_master_view() -> tuple[str, InlineKeyboardMarkup]:
     master, bnb_bal, _, q_bal, _ = get_master_balances()
     if not master:
-        return t("master_empty"), False
-    return (
-        t("master_menu").format(
-            master=master[1],
-            bnb=bnb_bal,
-            qbal=q_bal,
-        ),
-        True,
+        return t("master_setup"), master_setup_kb()
+    text = t("master_menu").format(
+        master=master[1],
+        bnb=bnb_bal,
+        qbal=q_bal,
     )
+    return text, master_menu_kb(True)
 
 
 def render_wallets_text() -> str:
@@ -975,7 +1090,11 @@ async def wallets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def trade_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_founder(update):
         return
-    await update.message.reply_text(t("trade_menu"), reply_markup=trade_menu_kb(), parse_mode="HTML")
+    await update.message.reply_text(
+        t("trade_menu").format(slippage=slippage_pct()),
+        reply_markup=trade_menu_kb(),
+        parse_mode="HTML",
+    )
 
 
 async def market_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -997,7 +1116,11 @@ async def alerts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def security_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_founder(update):
         return
-    text = t("security_menu").format(owner=OWNER_ID, status=get_setting("paused", "ACTIVE"))
+    text = t("security_menu").format(
+        owner=OWNER_ID,
+        slippage=slippage_pct(),
+        status=get_setting("paused", "ACTIVE"),
+    )
     await update.message.reply_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
 
 
@@ -1023,8 +1146,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "menu_master":
         context.user_data.clear()
-        text, has_wallet = render_master_text()
-        await query.edit_message_text(text, reply_markup=master_menu_kb(has_wallet), parse_mode="HTML")
+        text, kb = render_master_view()
+        await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
+
+    elif data == "create_master_wallet":
+        _, master_addr = create_or_set_master_wallet()
+        msg = t("master_ready_created").format(master=master_addr)
+        await query.edit_message_text(msg, reply_markup=master_menu_kb(True), parse_mode="HTML")
+
+    elif data == "ask_import_master":
+        context.user_data["state"] = "IMPORT_MASTER_KEY"
+        await query.edit_message_text(t("ask_import_key"), parse_mode="HTML")
 
     elif data == "ask_withdraw_main":
         if get_setting("paused", "ACTIVE") != "ACTIVE":
@@ -1032,7 +1164,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         master, _, _, _, _ = get_master_balances()
         if not master:
-            await query.edit_message_text(t("master_empty"), reply_markup=master_menu_kb(False), parse_mode="HTML")
+            await query.edit_message_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
             return
         context.user_data["state"] = "WITHDRAW_MAIN_ADDR"
         await query.edit_message_text(t("ask_withdraw_addr"), parse_mode="HTML")
@@ -1044,8 +1176,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pending = context.user_data.pop("pending_withdraw", None)
         master, _, q_raw, _, decimals = get_master_balances()
         if not pending or not master:
-            text, has_wallet = render_master_text()
-            await query.edit_message_text(text, reply_markup=master_menu_kb(has_wallet), parse_mode="HTML")
+            text, kb = render_master_view()
+            await query.edit_message_text(text, reply_markup=kb, parse_mode="HTML")
             return
 
         dest = pending["dest"]
@@ -1063,7 +1195,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 last_tx = tx_q
                 sent_q_float = q_raw / (10 ** decimals)
                 nonce += 1
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(2.0)
         except Exception as e:
             logger.error(f"Master QUANT withdraw error: {e}")
 
@@ -1133,7 +1265,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if bal > gas_cost * 2:
                     send_bnb_tx(pk, master_addr, bal - gas_cost)
                     ok += 1
-                    await asyncio.sleep(0.25)
+                    await asyncio.sleep(0.3)
             except Exception:
                 pass
         await query.edit_message_text(
@@ -1147,7 +1279,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if get_setting("paused", "ACTIVE") != "ACTIVE":
             await query.edit_message_text(t("paused_warn"), reply_markup=main_menu_kb(), parse_mode="HTML")
             return
-        await query.edit_message_text(t("trade_menu"), reply_markup=trade_menu_kb(), parse_mode="HTML")
+        await query.edit_message_text(
+            t("trade_menu").format(slippage=slippage_pct()),
+            reply_markup=trade_menu_kb(),
+            parse_mode="HTML",
+        )
 
     elif data in ("start_buy_flow", "start_sell_flow"):
         if get_setting("paused", "ACTIVE") != "ACTIVE":
@@ -1183,7 +1319,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         pending = context.user_data.pop("pending_trade", None)
         if not pending:
-            await query.edit_message_text(t("trade_menu"), reply_markup=trade_menu_kb(), parse_mode="HTML")
+            await query.edit_message_text(
+                t("trade_menu").format(slippage=slippage_pct()),
+                reply_markup=trade_menu_kb(),
+                parse_mode="HTML",
+            )
             return
 
         if pending["type"] == "BUY":
@@ -1193,12 +1333,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text("⚠️ No wallets available.", reply_markup=trade_menu_kb())
                 return
             all_wallets = get_wallets(limit=1)
+            if not all_wallets:
+                await query.edit_message_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
+                return
             master_addr, master_pk = all_wallets[0][1], all_wallets[0][2]
             await query.edit_message_text(t("exec_start").format(count=len(targets)), parse_mode="HTML")
 
-            gas_buffer = w3.to_wei(Decimal("0.0012"), "ether")
+            gas_buffer = w3.to_wei(Decimal("0.0015"), "ether")
             each_wei = w3.to_wei(Decimal(str(round(each_bnb, 8))), "ether")
             nonce = w3.eth.get_transaction_count(master_addr, "pending")
+            funded_any = False
             for _, addr, _ in targets:
                 if addr.lower() == master_addr.lower():
                     continue
@@ -1208,12 +1352,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if needed > 0:
                         send_bnb_tx(master_pk, addr, needed, nonce=nonce)
                         nonce += 1
-                        await asyncio.sleep(0.35)
+                        funded_any = True
+                        await asyncio.sleep(0.4)
                 except Exception as e:
                     logger.error(f"Auto-fund error on {addr}: {e}")
 
-            if len(targets) > 1:
-                await asyncio.sleep(3.5)
+            if funded_any:
+                await asyncio.sleep(4.5)
 
             ok, fail, last_tx = 0, 0, ""
             for _, _, pk in targets:
@@ -1259,13 +1404,21 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(report, reply_markup=main_menu_kb(), parse_mode="HTML")
 
     elif data == "menu_security":
-        text = t("security_menu").format(owner=OWNER_ID, status=get_setting("paused", "ACTIVE"))
+        text = t("security_menu").format(
+            owner=OWNER_ID,
+            slippage=slippage_pct(),
+            status=get_setting("paused", "ACTIVE"),
+        )
         await query.edit_message_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
 
     elif data == "toggle_pause":
         cur = get_setting("paused", "ACTIVE")
         set_setting("paused", "PAUSED" if cur == "ACTIVE" else "ACTIVE")
-        text = t("security_menu").format(owner=OWNER_ID, status=get_setting("paused", "ACTIVE"))
+        text = t("security_menu").format(
+            owner=OWNER_ID,
+            slippage=slippage_pct(),
+            status=get_setting("paused", "ACTIVE"),
+        )
         await query.edit_message_text(text, reply_markup=security_menu_kb(), parse_mode="HTML")
 
     elif data == "export_keys":
@@ -1296,7 +1449,12 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("state", None)
 
     try:
-        if state == "WITHDRAW_MAIN_ADDR":
+        if state == "IMPORT_MASTER_KEY":
+            _, master_addr = create_or_set_master_wallet(raw_text)
+            msg = t("master_ready_imported").format(master=master_addr)
+            await update.message.reply_text(msg, reply_markup=master_menu_kb(True), parse_mode="HTML")
+
+        elif state == "WITHDRAW_MAIN_ADDR":
             if not Web3.is_address(raw_text):
                 await update.message.reply_text(
                     "⚠️ Invalid BSC address. Tap <b>Master Wallet</b> and try again.",
@@ -1307,7 +1465,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             dest = Web3.to_checksum_address(raw_text)
             master, bnb_bal, _, q_bal, _ = get_master_balances()
             if not master:
-                await update.message.reply_text(t("master_empty"), reply_markup=master_menu_kb(False), parse_mode="HTML")
+                await update.message.reply_text(t("master_setup"), reply_markup=master_setup_kb(), parse_mode="HTML")
                 return
             gas_cost_bnb = float(w3.from_wei(21000 * w3.eth.gas_price * 2, "ether"))
             est_bnb = max(0.0, bnb_bal - gas_cost_bnb)
@@ -1382,6 +1540,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 total_bnb=total_bnb,
                 each_bnb=each_bnb,
                 each_usd=each_usd,
+                slippage=slippage_pct(),
             )
             await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
 
@@ -1398,7 +1557,12 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "custom_ids": draft.get("custom_ids", []),
                 "pct": pct,
             }
-            msg = t("confirm_sell").format(count=count, mode_label=mode_label, pct=pct)
+            msg = t("confirm_sell").format(
+                count=count,
+                mode_label=mode_label,
+                pct=pct,
+                slippage=slippage_pct(),
+            )
             await update.message.reply_text(msg, reply_markup=confirm_kb(), parse_mode="HTML")
 
         elif state == "DISPERSE" and len(parts) == 2:
@@ -1429,7 +1593,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await update.message.reply_text("⚠️ Invalid format. Tap a button in the menu to try again.")
     except ValueError:
-        await update.message.reply_text("⚠️ Please enter a valid number (for example: <code>25</code>).", parse_mode="HTML")
+        await update.message.reply_text("⚠️ Invalid input. Check your private key or number and try again.", parse_mode="HTML")
 
 
 def ensure_event_loop():
